@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copycheck-offline"
+version = "1.0.0"
+description = "Verify local folder copies and check SHA-256 manifests offline"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+dependencies = []
+
+[project.optional-dependencies]
+desktop = ["PySide6-Essentials==6.9.3"]
+build = ["pyinstaller==6.16.0", "pillow==11.3.0"]
+
+[project.scripts]
+copycheck = "copycheck.__main__:main"
+
+[project.gui-scripts]
+copycheck-gui = "copycheck.gui:main"
+
+[tool.setuptools]
+packages = ["copycheck"]
+
+[tool.setuptools.package-data]
+copycheck = ["*.png"]
+
+[tool.ruff]
+line-length = 100
+

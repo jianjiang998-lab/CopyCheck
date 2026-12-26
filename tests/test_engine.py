@@ -1,0 +1,188 @@
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from copycheck.engine import CHUNK, Cancelled, CheckError, run
+from copycheck.reports import checksum, save_csv, save_manifest
+
+
+class VerificationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.left = self.base / "original"
+        self.right = self.base / "copy"
+        self.left.mkdir()
+        self.right.mkdir()
+        self.manifest = self.base / "reference.json"
+
+    def populate(self, left, right):
+        for folder, files in ((self.left, left), (self.right, right)):
+            for path, data in files.items():
+                item = folder / path
+                item.parent.mkdir(exist_ok=True, parents=True)
+                item.write_bytes(data)
+
+    def compare(self, **kwargs):
+        return run("compare", self.left, self.right, **kwargs)
+
+    def test_all_differences_and_multiple_rename_candidates(self):
+        self.populate(
+            {"a": b"abc", "b": b"old", "z": b"b", "gone": b""},
+            {"a": b"abc", "b": b"new", "c": b"b", "sub/d": b"b"},
+        )
+        result = self.compare()
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.counts, {"missing": 2, "extra": 2, "changed": 1, "same": 1})
+        row = next(r for r in result.rows if r.path == "z")
+        self.assertEqual((row.candidate, row.candidate_count), ("c", 2))
+        self.assertEqual(
+            result.rows[0].left.digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        )
+
+    def test_manifest_without_original(self):
+        data = {"照片/一 张.jpg": b"abc", ".hidden": b"", "zero": b"\0" * (CHUNK + 1)}
+        self.populate(data, data)
+        result = self.compare()
+        self.assertEqual(result.exit_code, 0)
+        save_manifest(self.manifest, result)
+        self.assertNotIn(str(self.base), self.manifest.read_text())
+        self.left.rename(self.base / "offline")
+        self.assertEqual(run("verify", self.manifest, self.right).exit_code, 0)
+        (self.right / "zero").write_bytes(b"x")
+        self.assertEqual(run("verify", self.manifest, self.right).counts["changed"], 1)
+
+    def test_metadata_filter_is_preserved(self):
+        self.populate({"keep": b"abc", ".DS_Store": b"1"}, {"keep": b"abc", "x/thumbs.DB": b"2"})
+        self.assertEqual(self.compare().exit_code, 1)
+        result = run("snapshot", self.left, ignore_system=True)
+        self.assertEqual(result.counts, {"recorded": 1})
+        save_manifest(self.manifest, result)
+        checked = run("verify", self.manifest, self.right)
+        self.assertEqual(checked.exit_code, 0)
+        self.assertEqual(checked.backup.skipped, 1)
+
+    def test_invalid_manifest(self):
+        self.populate({"a": b"1"}, {})
+        save_manifest(self.manifest, self.compare())
+        data = json.loads(self.manifest.read_bytes())
+        data["files"][0]["bytes"] = 2
+        self.manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(CheckError, "corrupt"):
+            run("verify", self.manifest, self.right)
+        del data["checksum"]
+        for name in ("../escape", "/etc/file", "C:\\temp", "folder/../name", "."):
+            data["files"][0]["path"] = name
+            self.manifest.write_text(json.dumps(dict(data, checksum=checksum(data))))
+            with self.assertRaisesRegex(CheckError, "invalid"):
+                run("verify", self.manifest, self.right)
+        self.manifest.write_text("not json")
+        with self.assertRaises(CheckError):
+            run("verify", self.manifest, self.right)
+
+    def test_no_green_for_empty_reference(self):
+        result = self.compare()
+        self.assertEqual(result.exit_code, 2)
+        self.assertFalse(result.can_save)
+        with self.assertRaises(CheckError):
+            save_manifest(self.manifest, result)
+
+    def test_overlap_in_both_directions(self):
+        for a, b in ((self.left, self.left), (self.left, self.base), (self.base, self.left)):
+            with self.assertRaisesRegex(CheckError, "overlap"):
+                run("compare", a, b)
+
+    def test_cancel(self):
+        self.populate({"large": b"0" * (CHUNK * 3)}, {})
+        cancel = Event()
+
+        def stop(progress):
+            if progress.phase == "hash":
+                cancel.set()
+
+        with self.assertRaises(Cancelled):
+            self.compare(cancel=cancel, notify=stop)
+
+    def test_update_and_insertion_after_first_hash(self):
+        self.populate({"f": b"abc"}, {"f": b"abc"})
+
+        def mutate(progress):
+            if progress.phase == "hash" and progress.side == 1 and not progress.path:
+                (self.left / "f").write_bytes(b"changed")
+                (self.left / "late").touch()
+
+        result = self.compare(notify=mutate)
+        self.assertEqual(result.counts, {"unverified": 2})
+        self.assertFalse(result.can_save)
+
+    def test_read_denied_does_not_become_difference(self):
+        self.populate({"f": b"x"}, {"f": b"x"})
+        original = os.open
+
+        def deny(path, flags):
+            if path == self.left / "f":
+                raise PermissionError(13, "denied")
+            return original(path, flags)
+
+        with patch("copycheck.engine.os.open", side_effect=deny):
+            result = self.compare()
+        self.assertEqual(result.rows[0].status, "unverified")
+        self.assertFalse(result.can_save)
+
+    def test_unreadable_subtree(self):
+        self.populate({"dir/a": b"a"}, {"dir/a": b"a"})
+        original = os.scandir
+
+        def blocked(path):
+            if path == self.right / "dir":
+                raise PermissionError(13, "denied")
+            return original(path)
+
+        with patch("copycheck.engine.os.scandir", side_effect=blocked):
+            result = self.compare()
+        self.assertEqual(result.counts, {"unverified": 2})
+        self.assertEqual(result.exit_code, 2)
+
+    @unittest.skipIf(os.name == "nt", "symlink privileges depend on Windows developer mode")
+    def test_links_and_fifo_are_never_followed(self):
+        (self.left / "loop").symlink_to(self.left)
+        os.mkfifo(self.left / "pipe")
+        self.assertEqual(self.compare().counts, {"unverified": 2})
+
+    def test_csv_protects_formulas_and_export_location(self):
+        self.populate({"=2+2": b"", "comma,here": b"a"}, {})
+        result = self.compare()
+        report = self.base / "results.csv"
+        save_csv(report, result)
+        with report.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([r["relative_path"] for r in rows], ["'=2+2", "comma,here"])
+        with self.assertRaises(FileExistsError):
+            save_csv(report, result)
+        with self.assertRaises(CheckError):
+            save_csv(self.left / "do-not-write.csv", result, replace=True)
+        self.assertFalse((self.left / "do-not-write.csv").exists())
+
+    def test_cli(self):
+        self.populate({"f": b"abc"}, {})
+        command = [sys.executable, "-m", "copycheck"]
+        for args, expected in (
+            (["snapshot", self.left, "--manifest", self.manifest], 0),
+            (["verify", self.manifest, self.right], 1),
+            (["compare", self.left, self.left], 2),
+        ):
+            result = subprocess.run(command + args, capture_output=True, check=False)
+            self.assertEqual(result.returncode, expected, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

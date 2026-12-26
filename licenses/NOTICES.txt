@@ -1,0 +1,17 @@
+CopyCheck is distributed under the MIT License (see LICENSE).
+
+The desktop bundle includes the Python interpreter (see Python.txt), the
+PyInstaller bootloader (see PyInstaller.txt), and unmodified, dynamically
+linked Qt, Shiboken and PySide6 libraries from Qt for Python 6.9.3.
+
+Qt, Shiboken and PySide6 are copyright The Qt Company Ltd. and contributors.
+The libraries are provided under the GNU Lesser General Public License v3.
+See LGPL-3.0.txt and GPL-3.0.txt. You may replace the libraries and reverse
+engineer the application to debug modifications to them. On macOS, replacing
+libraries in a bundle may require signing the modified bundle again.
+
+Corresponding source archives and upstream notices
+https://download.qt.io/archive/qt/6.9/6.9.3/single/
+https://download.qt.io/archive/qtforpython/pyside6/PySide6-6.9.3-src/
+https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.9.3
+https://doc.qt.io/qt-6/licenses-used-in-qt.html
