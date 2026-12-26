@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import __version__
 from .engine import CheckError, run
-from .reports import save_csv, save_manifest
+from .reports import check_destination, save_csv, save_manifest
 
 
 def parser():
@@ -43,7 +43,11 @@ def main():
     args = parser().parse_args()
     manifest = getattr(args, "manifest", None)
     try:
-        if manifest and args.csv and manifest.resolve() == args.csv.resolve():
+        if (
+            manifest
+            and args.csv
+            and manifest.expanduser().resolve() == args.csv.expanduser().resolve()
+        ):
             raise CheckError("distinct_output_paths_required")
         result = run(
             args.mode,
@@ -55,7 +59,11 @@ def main():
             for row in result.rows:
                 if row.status in ("same", "recorded"):
                     continue
-                extra = [entry.error for entry in (row.left, row.right) if entry and entry.error]
+                extra = [
+                    f"{side}: {entry.error}"
+                    for side, entry in (("source", row.left), ("backup", row.right))
+                    if entry and entry.error
+                ]
                 if row.candidate:
                     extra.append(f"possible move: {row.candidate!r} ({row.candidate_count})")
                 print(f"{row.status:12} {row.path!r}", " · ".join(extra))
@@ -64,6 +72,12 @@ def main():
         print(f"{counts or 'no files'}  skipped={skipped}  {result.elapsed:.2f}s")
         if not result.source.files:
             print("No source files to verify.", file=sys.stderr)
+        # Check both output paths before installing either file.
+        for requested in (args.csv, manifest):
+            if requested:
+                destination = check_destination(requested, result)
+                if destination.exists():
+                    raise FileExistsError(str(destination))
         if args.csv:
             save_csv(args.csv, result)
         if manifest:

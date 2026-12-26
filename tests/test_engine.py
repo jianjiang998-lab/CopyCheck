@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import os
 import subprocess
@@ -44,6 +45,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(result.counts, {"missing": 2, "extra": 2, "changed": 1, "same": 1})
         row = next(r for r in result.rows if r.path == "z")
         self.assertEqual((row.candidate, row.candidate_count), ("c", 2))
+        self.assertEqual(row.candidates, ("c", "sub/d"))
         self.assertEqual(
             result.rows[0].left.digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -198,6 +200,139 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, "incomplete"):
             save_manifest(self.manifest, result)
         self.assertFalse(self.manifest.exists())
+
+    def test_shared_hard_link_is_not_an_independent_backup(self):
+        self.populate({"original": b"data"}, {})
+        os.link(self.left / "original", self.right / "original")
+        result = self.compare()
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.counts, {"unverified": 1})
+        self.assertEqual(result.rows[0].right.error, "shared")
+        self.assertTrue(result.can_save)
+        self.assertTrue(result.rows[0].left.digest)
+
+    def test_hard_links_within_each_tree_are_fine(self):
+        files = {"a": b"data"}
+        self.populate(files, files)
+        for root in (self.left, self.right):
+            os.link(root / "a", root / "b")
+        self.assertEqual(self.compare().counts, {"same": 2})
+
+    def test_late_addition_during_second_recheck(self):
+        self.populate({"d/a": b"ok"}, {"d/a": b"ok"})
+        new_file = self.left / "d" / "late"
+
+        def add_file(progress):
+            if progress.phase == "recheck" and progress.side == 1 and not new_file.exists():
+                new_file.write_bytes(b"late")
+                os.utime(new_file.parent, (1700000000, 1700000000))
+
+        result = self.compare(notify=add_file)
+        self.assertEqual(result.counts, {"unverified": 1, "same": 1})
+        self.assertEqual(result.rows[1].path, "d/late")
+        self.assertFalse(result.can_save)
+
+    def test_root_swapped_before_initial_walk(self):
+        self.populate({"a": b"data"}, {"a": b"data"})
+
+        def replace(progress):
+            if progress.phase == "scan" and progress.side == 0 and not progress.path:
+                self.left.rename(self.base / "previous")
+                self.left.mkdir()
+                (self.left / "a").write_bytes(b"data")
+
+        with self.assertRaisesRegex(CheckError, "root_changed"):
+            self.compare(notify=replace)
+
+    def test_export_after_rename_protects_new_location(self):
+        self.populate({"a": b"abc"}, {})
+        result = self.compare()
+        moved = self.base / "moved"
+        self.left.rename(moved)
+        save_csv(self.base / "review.csv", result)
+        save_manifest(self.manifest, result)
+        with self.assertRaisesRegex(CheckError, "outside"):
+            save_csv(moved / "inside.csv", result)
+        self.assertEqual(run("verify", self.manifest, moved).exit_code, 0)
+
+    def test_relocated_manifest_cannot_be_overwritten_by_report(self):
+        self.populate({"a": b"abc"}, {})
+        save_manifest(self.manifest, self.compare())
+        result = run("verify", self.manifest, self.right)
+        new = self.base / "new.json"
+        self.manifest.rename(new)
+        with self.assertRaisesRegex(CheckError, "unsafe_output"):
+            save_csv(new, result, replace=True)
+        self.assertEqual(run("verify", new, self.left).exit_code, 0)
+
+    def test_legacy_json_and_duplicate_keys(self):
+        self.populate({"a": b"data"}, {})
+        save_manifest(self.manifest, self.compare())
+        raw = self.manifest.read_text()
+        old = json.loads(raw)
+        digest = old.pop("checksum")
+        encoded = json.dumps(old, sort_keys=True, separators=(",", ":")).encode("ascii")
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(), digest)
+        self.manifest.write_text('{"format":"other",' + raw[1:])
+        with self.assertRaisesRegex(CheckError, "invalid"):
+            run("verify", self.manifest, self.left)
+        old["files"].append(dict(old["files"][0], path="a/sub"))
+        self.manifest.write_text(json.dumps(dict(old, checksum=checksum(old))))
+        with self.assertRaisesRegex(CheckError, "invalid"):
+            run("verify", self.manifest, self.left)
+
+    def test_cancelled_export_preserves_previous_files(self):
+        self.populate({"a": b"abc"}, {})
+        result = self.compare()
+        cancel = Event()
+        cancel.set()
+        for writer in (save_manifest, save_csv):
+            self.manifest.write_bytes(b"previous")
+            with self.assertRaises(Cancelled):
+                writer(self.manifest, result, replace=True, cancel=cancel)
+            self.assertEqual(self.manifest.read_bytes(), b"previous")
+        self.assertFalse(list(self.base.glob(".copycheck-*")))
+
+    def test_concurrent_update_preserves_other_writer(self):
+        from copycheck.reports import output
+
+        self.populate({"a": b"abc"}, {})
+        result = self.compare()
+        report = self.base / "results.csv"
+        for existing in (False, True):
+            if existing:
+                report.write_bytes(b"old")
+            with (
+                self.assertRaises((CheckError, FileExistsError)),
+                output(report, result, True) as stream,
+            ):
+                stream.write("ours")
+                report.write_bytes(b"another writer")
+            self.assertEqual(report.read_bytes(), b"another writer")
+        self.assertFalse(list(self.base.glob(".copycheck-*")))
+
+    def test_cli_checks_both_paths_before_export(self):
+        self.populate({"a": b"x"}, {})
+        self.manifest.write_bytes(b"already exists")
+        report = self.base / "review.csv"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "copycheck",
+                "snapshot",
+                self.left,
+                "--csv",
+                report,
+                "--manifest",
+                self.manifest,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(report.exists())
+        self.assertEqual(self.manifest.read_bytes(), b"already exists")
 
     def test_cli(self):
         self.populate({"f": b"abc"}, {})

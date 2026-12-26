@@ -12,8 +12,9 @@ import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
+from threading import Event
 
-from .engine import CheckError, Entry, Inventory, Result
+from .engine import Cancelled, CheckError, Entry, Inventory, Result, Stamp
 
 FORMAT = "copycheck-sha256-v1"
 
@@ -22,9 +23,28 @@ def timestamp() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def checksum(data: dict) -> str:
-    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-    return hashlib.sha256(encoded).hexdigest()
+def check_cancelled(cancel: Event | None):
+    if cancel and cancel.is_set():
+        raise Cancelled()
+
+
+def checksum(data: dict, cancel: Event | None = None) -> str:
+    # Preserve the v1 canonical representation without a second full JSON string.
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+    for piece in encoder.iterencode(data):
+        check_cancelled(cancel)
+        digest.update(piece.encode("ascii"))
+    return digest.hexdigest()
+
+
+def unique_keys(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise CheckError("invalid")
+        fields[key] = value
+    return fields
 
 
 def valid_path(path: str) -> bool:
@@ -37,21 +57,26 @@ def valid_path(path: str) -> bool:
     )
 
 
-def load_manifest(path: Path) -> Inventory:
+def load_manifest(path: Path, *, cancel: Event | None = None) -> Inventory:
     if not path.is_file():
         raise CheckError("manifest_required", str(path))
     try:
+        check_cancelled(cancel)
         with path.open(encoding="utf-8-sig") as stream:
-            data = json.load(stream)
+            stamp = Stamp.of(os.fstat(stream.fileno()))
+            data = json.load(stream, object_pairs_hook=unique_keys)
+        if Stamp.of(path.stat()) != stamp:
+            raise CheckError("unstable")
         if data["format"] != FORMAT:
             raise CheckError("version")
-        if data.pop("checksum") != checksum(data):
+        if data.pop("checksum") != checksum(data, cancel):
             raise CheckError("corrupt")
         items = data["files"]
         if not isinstance(items, list) or not items or type(data["ignore_system"]) is not bool:
             raise CheckError("invalid")
-        inventory = Inventory(ignore_system=data["ignore_system"])
+        inventory = Inventory(ignore_system=data["ignore_system"], identity=stamp.identity)
         for item in items:
+            check_cancelled(cancel)
             name, size, digest = item["path"], item["bytes"], item["sha256"]
             if (
                 not valid_path(name)
@@ -62,8 +87,15 @@ def load_manifest(path: Path) -> Inventory:
             ):
                 raise CheckError("invalid")
             inventory.files[name] = Entry(size, digest)
+        for name in inventory.files:
+            while "/" in name:
+                name = name.rsplit("/", 1)[0]
+                if name in inventory.files:
+                    raise CheckError("invalid")
         return inventory
-    except (KeyError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+    except CheckError:
+        raise
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise CheckError("invalid") from exc
 
 
@@ -73,22 +105,27 @@ def check_destination(path: Path, result: Result) -> Path:
     dest = parent / path.name
     if dest.is_symlink() or dest.is_dir():
         raise CheckError("unsafe_output", str(dest))
-    # samefile catches aliases on case-insensitive volumes.
-    roots = [result.origin] if result.mode != "verify" else []
+    # Compare against scan-time identities even if a drive was unplugged or a folder moved.
+    parents = {Stamp.of(ancestor.stat()).identity for ancestor in dest.parents}
+    roots = [(result.origin, result.source)] if result.mode != "verify" else []
     if result.target:
-        roots.append(result.target)
-    for root in roots:
-        if any(root.samefile(ancestor) for ancestor in dest.parents):
+        roots.append((result.target, result.backup))
+    for root, inventory in roots:
+        if dest.is_relative_to(root) or inventory.identity in parents:
             raise CheckError("outside")
-    if result.mode == "verify" and dest.exists() and dest.samefile(result.origin):
+    if result.mode == "verify" and (
+        dest == result.origin
+        or (dest.exists() and Stamp.of(dest.stat()).identity == result.source.identity)
+    ):
         raise CheckError("unsafe_output", str(dest))
     return dest
 
 
 @contextmanager
-def output(path: Path, result: Result, replace: bool, encoding="utf-8"):
+def output(path: Path, result: Result, replace: bool, encoding="utf-8", cancel=None):
     dest = check_destination(path, result)
-    if dest.exists() and not replace:
+    previous = Stamp.of(dest.lstat()) if dest.exists() else None
+    if previous and not replace:
         raise FileExistsError(str(dest))
     temporary = None
     try:
@@ -99,7 +136,10 @@ def output(path: Path, result: Result, replace: bool, encoding="utf-8"):
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
-        if replace:
+        check_cancelled(cancel)
+        if previous:
+            if previous != Stamp.of(dest.lstat()):
+                raise CheckError("output_changed", str(dest))
             os.replace(temporary, dest)
         else:
             install_new(temporary, dest)
@@ -126,23 +166,26 @@ def install_new(temporary: Path, dest: Path):
                 raise
 
 
-def save_manifest(path: Path, result: Result, replace=False):
+def save_manifest(path: Path, result: Result, replace=False, *, cancel=None):
     if not result.can_save:
         raise CheckError("incomplete")
-    files = []
-    for name, entry in sorted(result.source.files.items()):
-        if not valid_path(name):
-            raise CheckError("unsupported_path", name)
-        files.append({"path": name, "bytes": entry.size, "sha256": entry.digest})
-    data = {
-        "format": FORMAT,
-        "created": timestamp(),
-        "ignore_system": result.source.ignore_system,
-        "files": files,
-    }
-    data["checksum"] = checksum(data)
-    with output(path, result, replace) as stream:
-        json.dump(data, stream, indent=2)
+    with output(path, result, replace, cancel=cancel) as stream:
+        files = []
+        for name, entry in sorted(result.source.files.items()):
+            check_cancelled(cancel)
+            if not valid_path(name):
+                raise CheckError("unsupported_path", name)
+            files.append({"path": name, "bytes": entry.size, "sha256": entry.digest})
+        data = {
+            "format": FORMAT,
+            "created": timestamp(),
+            "ignore_system": result.source.ignore_system,
+            "files": files,
+        }
+        data["checksum"] = checksum(data, cancel)
+        for piece in json.JSONEncoder(indent=2).iterencode(data):
+            check_cancelled(cancel)
+            stream.write(piece)
         stream.write("\n")
 
 
@@ -163,8 +206,8 @@ def safe_cell(value):
     )
 
 
-def save_csv(path: Path, result: Result, replace=False):
-    with output(path, result, replace, encoding="utf-8-sig") as stream:
+def save_csv(path: Path, result: Result, replace=False, *, cancel=None):
+    with output(path, result, replace, encoding="utf-8-sig", cancel=cancel) as stream:
         writer = csv.writer(stream)
         writer.writerow(
             [
@@ -182,6 +225,7 @@ def save_csv(path: Path, result: Result, replace=False):
             ]
         )
         for row in result.rows:
+            check_cancelled(cancel)
             values = (
                 row.status,
                 row.path,

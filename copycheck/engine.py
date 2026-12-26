@@ -44,6 +44,7 @@ class Inventory:
     files: dict[str, Entry] = field(default_factory=dict)
     skipped: int = 0
     ignore_system: bool = False
+    identity: tuple[int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -52,8 +53,15 @@ class Row:
     status: Status
     left: Entry | None
     right: Entry | None
-    candidate: str = ""
-    candidate_count: int = 0
+    candidates: tuple[str, ...] = ()
+
+    @property
+    def candidate(self) -> str:
+        return self.candidates[0] if self.candidates else ""
+
+    @property
+    def candidate_count(self) -> int:
+        return len(self.candidates)
 
 
 @dataclass(slots=True)
@@ -122,6 +130,10 @@ class Stamp:
     modified: int
     changed: int
 
+    @property
+    def identity(self) -> tuple[int, int]:
+        return self.device, self.inode
+
     @classmethod
     def of(cls, info: os.stat_result) -> Stamp:
         return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -133,6 +145,7 @@ class Tree:
     side: int
     inventory: Inventory
     stamps: dict[str, Stamp] = field(default_factory=dict)
+    directories: dict[str, Stamp] = field(default_factory=dict)
 
 
 def is_link(info: os.stat_result) -> bool:
@@ -162,13 +175,24 @@ def io_error(exc: OSError) -> str:
 
 
 def index_tree(tree: Tree, monitor: Monitor, phase: str):
-    pending = [""]
+    pending = [("", tree.inventory.identity)]
     inventory = tree.inventory
     monitor.tick(phase, tree.side, "", True)
     while pending:
-        parent = pending.pop()
+        parent, expected = pending.pop()
+        directory = tree.root / parent
+        monitor.tick(phase, tree.side, parent)
         try:
-            with os.scandir(tree.root / parent) as entries:
+            info = directory.lstat()
+            stamp = Stamp.of(info)
+            if is_link(info) or not stat.S_ISDIR(info.st_mode) or stamp.identity != expected:
+                if not parent:
+                    raise CheckError("root_changed", str(tree.root))
+                inventory.files[parent] = Entry(error="unstable")
+                continue
+            if phase == "recheck":
+                tree.directories[parent] = stamp
+            with os.scandir(directory) as entries:
                 for item in entries:
                     path = f"{parent}/{item.name}" if parent else item.name
                     monitor.tick(phase, tree.side, path)
@@ -181,7 +205,7 @@ def index_tree(tree: Tree, monitor: Monitor, phase: str):
                     if is_link(info):
                         inventory.files[path] = Entry(error="link")
                     elif stat.S_ISDIR(info.st_mode):
-                        pending.append(path)
+                        pending.append((path, (info.st_dev, info.st_ino)))
                     elif not stat.S_ISREG(info.st_mode):
                         inventory.files[path] = Entry(error="special")
                     elif inventory.ignore_system and item.name.casefold() in SYSTEM_FILES:
@@ -225,13 +249,40 @@ def read_file(tree: Tree, path: str, stamp: Stamp, monitor: Monitor) -> Entry:
 
 def recheck(tree: Tree, monitor: Monitor):
     # Catch a disconnect, replacement, insertion or deletion after hashing.
-    final = Tree(tree.root, tree.side, Inventory(ignore_system=tree.inventory.ignore_system))
+    inventory = Inventory(
+        ignore_system=tree.inventory.ignore_system, identity=tree.inventory.identity
+    )
+    final = Tree(tree.root, tree.side, inventory)
     index_tree(final, monitor, "recheck")
+    tree.directories = final.directories
     files = tree.inventory.files
     for path in tree.stamps.keys() | final.stamps.keys():
+        monitor.tick("recheck", tree.side, path)
         if tree.stamps.get(path) != final.stamps.get(path):
             files[path] = Entry(error="unstable")
     files.update(final.inventory.files)
+
+
+def changed_directories(tree: Tree, monitor: Monitor):
+    # One root can change while we are checking the other root.
+    for path, stamp in tree.directories.items():
+        monitor.tick("recheck", tree.side, path)
+        try:
+            current = (tree.root / path).lstat()
+            if not is_link(current) and Stamp.of(current) == stamp:
+                continue
+        except OSError:
+            pass
+        yield path
+
+
+def mark_shared_files(source: Tree, backup: Tree):
+    # Hard links can have different names but still share all writes.
+    identities = {s.identity for s in source.stamps.values() if s.inode}
+    for path, stamp in backup.stamps.items():
+        entry = backup.inventory.files[path]
+        if stamp.identity in identities and not entry.error:
+            backup.inventory.files[path] = Entry(entry.size, entry.digest, "shared")
 
 
 def missing_or_blocked(files: dict[str, Entry], path: str) -> Entry | None:
@@ -245,11 +296,13 @@ def missing_or_blocked(files: dict[str, Entry], path: str) -> Entry | None:
     return None
 
 
-def compare(left: Inventory, right: Inventory | None) -> list[Row]:
+def compare(left: Inventory, right: Inventory | None, monitor: Monitor | None = None) -> list[Row]:
+    monitor = monitor or Monitor(None, None)
     right_files = right.files if right else {}
     rows = []
     unmatched = defaultdict(list)
     for path in sorted(left.files.keys() | right_files.keys()):
+        monitor.tick("finish", 0, path)
         a = missing_or_blocked(left.files, path)
         b = missing_or_blocked(right_files, path)
         if (a and a.error) or (b and b.error):
@@ -268,14 +321,12 @@ def compare(left: Inventory, right: Inventory | None) -> list[Row]:
             status = "changed"
         rows.append(Row(path, status, a, b))
 
+    groups = {key: tuple(paths) for key, paths in unmatched.items()}
     for row in rows:
         if row.status in ("missing", "extra"):
             opposite = "extra" if row.status == "missing" else "missing"
             entry = row.left or row.right
-            candidates = unmatched.get((opposite, entry.size, entry.digest))
-            if candidates:
-                row.candidate = candidates[0]
-                row.candidate_count = len(candidates)
+            row.candidates = groups.get((opposite, entry.size, entry.digest), ())
     return rows
 
 
@@ -296,11 +347,11 @@ def run(
     if mode == "verify":
         monitor.tick("manifest", 0, "", True)
         origin = origin.expanduser().resolve()
-        source = load_manifest(origin)
+        source = load_manifest(origin, cancel=cancel)
         ignore_system = source.ignore_system
     elif mode in ("compare", "snapshot"):
         origin = folder(origin)
-        source = Inventory(ignore_system=ignore_system)
+        source = Inventory(ignore_system=ignore_system, identity=Stamp.of(origin.stat()).identity)
         trees.append(Tree(origin, 0, source))
     else:
         raise CheckError("bad_mode")
@@ -312,7 +363,7 @@ def run(
         target = folder(target)
         if mode == "compare" and overlaps(origin, target):
             raise CheckError("overlap")
-        backup = Inventory(ignore_system=ignore_system)
+        backup = Inventory(ignore_system=ignore_system, identity=Stamp.of(target.stat()).identity)
         trees.append(Tree(target, 1, backup))
 
     for tree in trees:
@@ -327,7 +378,15 @@ def run(
             monitor.files += 1
     for tree in trees:
         recheck(tree, monitor)
+    for tree in trees:
+        if next(changed_directories(tree, monitor), None) is not None:
+            # Retry once to identify late additions and removals. Never loop on a busy folder.
+            recheck(tree, monitor)
+            for path in changed_directories(tree, monitor):
+                tree.inventory.files[path or "."] = Entry(error="unstable")
     monitor.tick("finish", 0, "", True)
-    rows = compare(source, backup)
+    if mode == "compare":
+        mark_shared_files(*trees)
+    rows = compare(source, backup, monitor)
     monitor.tick("finish", 0, "")
     return Result(mode, origin, target, source, backup, rows, time.monotonic() - start)

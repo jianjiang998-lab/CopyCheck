@@ -1,11 +1,10 @@
 """CopyCheck desktop application."""
 
 import sys
-import tempfile
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QLocale, QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__, i18n
 from .engine import Cancelled, CheckError, run
+from .example import Example
 from .i18n import t
 from .reports import save_csv, save_manifest
 from .visuals import COLORS, GREEN, LOGO, STYLE, TINTS, graphic, icon
@@ -50,6 +50,27 @@ class Worker(QThread):
             self.error = exc
 
 
+class ExportWorker(QThread):
+    def __init__(self, path, result, writer, replace, parent):
+        super().__init__(parent)
+        self.path = path
+        self.result = result
+        self.writer = writer
+        self.replace = replace
+        self.stop = Event()
+        self.error = None
+        self.saved = False
+
+    def run(self):
+        try:
+            self.writer(self.path, self.result, replace=self.replace, cancel=self.stop)
+            self.saved = True
+        except Cancelled:
+            pass
+        except (ValueError, OSError, RuntimeError, MemoryError) as exc:
+            self.error = exc
+
+
 class Window(QWidget):
     def __init__(self):
         super().__init__()
@@ -58,7 +79,7 @@ class Window(QWidget):
         self.resize(1060, 720)
         self.setMinimumSize(920, 590)
         self.mode = "compare"
-        self.result = self.worker = self.temp = None
+        self.result = self.worker = self.example = None
         self.closing = False
         self.status = "all"
         layout = box(self, gap=0)
@@ -209,20 +230,22 @@ class Window(QWidget):
             item.setStyleSheet(f"""
                 QPushButton {{ padding: 7px 10px; font-size: 13px; color: {COLORS[key]};
                                 border: 1px solid transparent; border-radius: 7px; }}
+                QPushButton[compact="true"] {{ padding: 7px 5px; font-size: 12px; }}
                 QPushButton:hover {{ background: {TINTS[key]}; }}
                 QPushButton:checked {{ background: {TINTS[key]}; border-color: {COLORS[key]}; }}
             """)
             self.filters[key] = item
             filters.addWidget(item)
-        filters.addStretch()
+        filters.addStretch(1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(175)
+        self.search.setMinimumWidth(118)
+        self.search.setMaximumWidth(185)
         self.search.addAction(icon("search", 15), QLineEdit.LeadingPosition)
         self.debounce = QTimer(self, singleShot=True, interval=120)
         self.debounce.timeout.connect(self.apply_filter)
         self.search.textChanged.connect(lambda: self.debounce.start())
-        filters.addWidget(self.search)
+        filters.addWidget(self.search, 1)
         layout.addLayout(filters)
         self.table = QTableView()
         self.model = ResultsModel()
@@ -240,6 +263,7 @@ class Window(QWidget):
         header.setMinimumSectionSize(34)
         header.setFixedHeight(36)
         self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.table.setSortingEnabled(True)
         self.table.setColumnWidth(4, 38)
@@ -327,14 +351,15 @@ class Window(QWidget):
         self.clear_demo()
 
     def clear_demo(self):
-        if self.temp:
-            self.temp.cleanup()
-            self.temp = None
+        if self.example:
+            self.example.cleanup()
+            self.example = None
 
     def invalidate(self):
         self.result = None
         self.pages.setCurrentIndex(0)
         self.footer_note.clear()
+        self.debounce.stop()
         self.search.clear()
         self.status = "all"
         self.model.beginResetModel()
@@ -347,34 +372,20 @@ class Window(QWidget):
         self.update_button()
 
     def in_demo(self):
-        return self.temp and any(
-            picker.path and picker.path.parent == Path(self.temp.name)
+        return self.example and any(
+            picker.path and picker.path.parent == self.example.root
             for picker in (self.left, self.right)
         )
 
     def try_example(self):
         self.clear_all()
-        self.temp = tempfile.TemporaryDirectory(prefix="CopyCheck-")
-        root = Path(self.temp.name)
-        source, backup = root / "Original", root / "Backup"
-        samples = {
-            "Documents/Itinerary.txt": ("Train at 10:30", None),
-            "Documents/Notes.txt": ("Meet at 5", "Meet at 6"),
-            "Archive/Packing list.txt": (None, "Cable, camera, keys"),
-            "Packing list.txt": ("Cable, camera, keys", None),
-            "Receipts/Total.csv": ("item,total\nTrain,80", "item,total\nTrain,80"),
-            "Photos/Index.txt": ("Trip, 2026", "Trip, 2026"),
-            "Documents/Tickets.txt": ("Row 7", "Row 7"),
-            "Backup log.txt": (None, "Completed"),
-        }
-        for name, pair in samples.items():
-            for folder, data in zip((source, backup), pair):
-                if data is not None:
-                    path = folder / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(data, encoding="utf-8")
-        self.left.set_path(source)
-        self.right.set_path(backup)
+        try:
+            self.example = Example()
+        except OSError as exc:
+            self.show_error("unknown", exc)
+            return
+        self.left.set_path(self.example.source)
+        self.right.set_path(self.example.backup)
         self.left.display_path = "CopyCheck / Original"
         self.right.display_path = "CopyCheck / Backup"
         self.start_or_stop()
@@ -475,6 +486,11 @@ class Window(QWidget):
         self.save.setEnabled(self.result.can_save)
         self.save.setToolTip("" if self.result.can_save else t("incomplete"))
         self.table.setColumnHidden(3, self.mode == "snapshot")
+        compact = total >= 10000
+        for item in self.filters.values():
+            item.setProperty("compact", compact)
+            item.style().unpolish(item)
+            item.style().polish(item)
         for key, item in self.filters.items():
             count = total if key == "all" else counts[key]
             item.setText(f"{t(key)}  {count:,}")
@@ -522,13 +538,46 @@ class Window(QWidget):
             return
         path = Path(filename)
         try:
-            writer(path, self.result, replace=True)
-        except (OSError, ValueError, RuntimeError) as exc:
+            replace = path.exists()
+            if not path.suffix:
+                path = path.with_suffix("." + ext)
+                replace = False
+            if self.example and path.resolve().is_relative_to(self.example.root):
+                raise CheckError("outside")
+        except (ValueError, OSError, RuntimeError) as exc:
             self.show_error("bad_save", exc)
             return
-        self.footer_note.setText(
-            t("saved") + "  " + self.fontMetrics().elidedText(str(path), Qt.ElideMiddle, 460)
+        self.worker = ExportWorker(path, self.result, writer, replace, self)
+        self.worker.finished.connect(self.finish_export)
+        self.lock_inputs(True)
+        self.pages.setCurrentIndex(1)
+        self.progress_title.setText(t("saving"))
+        self.current.setText(
+            self.fontMetrics().elidedText(str(path), Qt.ElideMiddle, self.width() - 200)
         )
+        self.progress_bytes.clear()
+        self.bar.setRange(0, 0)
+        self.worker.start()
+
+    def finish_export(self):
+        job = self.worker
+        self.worker = None
+        job.deleteLater()
+        if self.closing:
+            self.close()
+            return
+        self.lock_inputs(False)
+        self.pages.setCurrentIndex(2)
+        if job.error:
+            self.show_error("bad_save", job.error)
+        elif job.saved:
+            self.footer_note.setText(
+                t("saved")
+                + "  "
+                + self.fontMetrics().elidedText(str(job.path), Qt.ElideMiddle, 460)
+            )
+        else:
+            self.footer_note.setText(t("save_stopped"))
 
     def show_error(self, title, error):
         message = str(error)
@@ -577,7 +626,14 @@ def configure(app):
 def main():
     app = QApplication(sys.argv)
     configure(app)
+    settings = QSettings("CopyCheck", "CopyCheck")
+    languages = QLocale.system().uiLanguages()
+    default = "zh" if languages and languages[0].lower().startswith("zh") else "en"
+    i18n.chinese = settings.value("language", default) == "zh"
     window = Window()
+    window.language.clicked.connect(
+        lambda: settings.setValue("language", "zh" if i18n.chinese else "en")
+    )
     window.show()
     sys.exit(app.exec())
 

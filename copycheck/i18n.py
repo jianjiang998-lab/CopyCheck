@@ -76,14 +76,16 @@ TEXT = {
     "skipped": ("已忽略 {n} 个系统文件", "{n} system files skipped"),
     "csv": ("导出 CSV", "Export CSV"),
     "save": ("保存原文件清单", "Save manifest"),
+    "saving": ("正在保存文件", "Saving file"),
+    "save_stopped": ("已停止保存", "Save cancelled"),
     "saved": ("已保存至", "Saved to"),
     "details": ("文件详情", "File details"),
     "detail_hint": ("双击文件查看详情", "Double-click a file for details"),
     "locate": ("显示位置", "Show in folder"),
     "moved": ("可能改名或移动", "Possible rename or move"),
     "multiple": (
-        "找到 {n} 个内容相同的候选文件，以下是其中一个。",
-        "{n} files have identical content. Showing one candidate.",
+        "找到 {n} 个内容相同的文件，可从下方列表选择。",
+        "Choose from {n} files with identical content.",
     ),
     "close": ("关闭", "Close"),
     "copy": ("复制详情", "Copy details"),
@@ -94,6 +96,18 @@ TEXT = {
     "manifest_required": (
         "请选择 CopyCheck 导出的 JSON 清单。",
         "Choose a JSON manifest exported by CopyCheck.",
+    ),
+    "root_changed": (
+        "扫描期间文件夹已被替换，请重新选择。",
+        "The folder was replaced. Select it again.",
+    ),
+    "output_changed": (
+        "保存期间目标文件已被其他程序修改，请换一个文件名。",
+        "The destination changed while saving. Choose a new name.",
+    ),
+    "shared": (
+        "备份与原文件指向同一个文件。修改任一硬链接会同时影响两边，请建立独立副本。",
+        "A hard link shares the source file. Edits affect both folders. Make an independent copy.",
     ),
     "overlap": (
         "请选两个彼此独立的文件夹，避免选择同一目录或子目录。",
@@ -138,21 +152,21 @@ TEXT = {
         "Relative path, size and SHA-256 all match.",
     ),
     "unverified_tip": (
-        "未能完成内容核对，请检查下方原因。",
-        "Content verification was incomplete. See the reason below.",
+        "未能确认独立备份，请检查下方原因。",
+        "An independent copy could not be verified. See the reason below.",
     ),
     "recorded_tip": ("已读取文件并生成 SHA-256。", "File read and SHA-256 computed."),
     "help_body": (
         (
             "对比文件夹\n选择同一级别的原文件夹与备份文件夹。程序只读取文件，按相对路径区分大小写，逐字节读取并计算 SHA-256。遇到差异，双击结果可查看位置和校验值。\n\n"
             "创建清单与复查\n把原文件的清单保存在核对范围外。今后选择清单和备份即可复查。清单只包含文件信息，不能用来恢复文件。CSV 导出包含全部结果。\n\n"
-            "核对范围\n包含隐藏文件。空目录、权限、扩展属性和时间戳不参与内容比较。链接、特殊文件及读取失败的项目会标记为未验证。核对期间请暂停编辑和同步，并确保云端文件已下载。\n\n"
+            "核对范围\n包含隐藏文件。空目录、权限、扩展属性和时间戳不参与内容比较。跨目录共享的硬链接、符号链接、特殊文件及读取失败的项目会标记为未验证。核对期间请暂停编辑和同步，并确保云端文件已下载。\n\n"
             "同内容的改名提示只是线索。删除原件前，请先确认所有差异、未验证项和忽略规则，并试着从备份恢复重要文件。"
         ),
         (
             "Compare folders\nSelect matching folder roots. CopyCheck reads files locally and compares case-sensitive relative paths, sizes and SHA-256 checksums. Double-click a row to inspect it.\n\n"
             "Create and verify manifests\nSave a source manifest outside the scanned folders. Later, select it and your backup. A manifest stores file information only and cannot restore files. CSV exports include all rows.\n\n"
-            "Scope\nHidden files are included. Empty folders, permissions, extended attributes and timestamps are excluded from comparison. Links, special files and read failures are marked unchecked. Pause edits and syncing and download cloud files first.\n\n"
+            "Scope\nHidden files are included. Empty folders, permissions, extended attributes and timestamps are excluded from comparison. Shared hard links, symbolic links, special files and read failures are marked unchecked. Pause edits and syncing and download cloud files first.\n\n"
             "Move hints are candidates. Before removing originals, review differences, unchecked items and exclusions, and try restoring important files."
         ),
     ),

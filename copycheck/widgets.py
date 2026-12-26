@@ -9,6 +9,7 @@ from PySide6.QtCore import QAbstractTableModel, QRect, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -205,24 +206,37 @@ def inspector(parent, row, result):
             top.addWidget(button(t("locate"), "flat", lambda _, file=path: locate(file)))
         content.addLayout(top)
         description = error_text(entry.error) if entry.error else entry.digest
-        if entry.digest:
+        if entry.digest and not entry.error:
             content.addWidget(label("SHA-256", "hint"))
         text = label(description, "sub", True)
         text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         content.addWidget(text)
         lines.extend([t(title), description])
+        if entry.error and entry.digest:
+            content.addWidget(label("SHA-256", "hint"))
+            digest = label(entry.digest, "sub", True)
+            digest.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            content.addWidget(digest)
+            lines.append(entry.digest)
         layout.addWidget(frame)
     if row.candidate:
         layout.addWidget(label(t("moved"), "title"))
         if row.candidate_count > 1:
             layout.addWidget(label(t("multiple", n=row.candidate_count), "sub", True))
+            choices = QComboBox()
+            choices.setAccessibleName(t("moved"))
+            choices.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            choices.addItems(row.candidates)
+            layout.addWidget(choices)
         hint = label(row.candidate, "", True)
+        if row.candidate_count > 1:
+            choices.currentTextChanged.connect(hint.setText)
         hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(hint)
-        lines.extend([t("moved"), row.candidate])
+        lines.extend([t("moved"), *row.candidates])
         if row.status == "missing" or result.mode != "verify":
             root = result.target if row.status == "missing" else result.origin
-            layout.addWidget(button(t("locate"), "", lambda: locate(root / row.candidate)))
+            layout.addWidget(button(t("locate"), "", lambda: locate(root / hint.text())))
     layout.addStretch()
     actions = box(horizontal=True)
 
@@ -280,10 +294,10 @@ class ResultsModel(QAbstractTableModel):
             self.endResetModel()
 
     def rowCount(self, parent=None):
-        return len(self.rows)
+        return 0 if parent is not None and parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=None):
-        return 5
+        return 0 if parent is not None and parent.isValid() else 5
 
     def headerData(self, section, orientation, role):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
@@ -293,7 +307,7 @@ class ResultsModel(QAbstractTableModel):
             return Qt.AlignLeft | Qt.AlignVCenter
 
     def data(self, index, role):
-        if not index.isValid():
+        if not index.isValid() or index.row() >= len(self.rows):
             return None
         row = self.rows[index.row()]
         col = index.column()

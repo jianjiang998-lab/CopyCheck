@@ -50,6 +50,7 @@ class DesktopTests(unittest.TestCase):
             report = Path(tmp) / "review.csv"
             with patch.object(QFileDialog, "getSaveFileName", return_value=(str(report), "")):
                 self.win.csv.click()
+                self.wait()
             self.assertEqual(len(report.read_text(encoding="utf-8-sig").splitlines()), 9)
         first = self.win.left.path
         self.win.swap.click()
@@ -85,6 +86,87 @@ class DesktopTests(unittest.TestCase):
             self.win.start.click()
             self.wait()
             self.assertEqual(self.win.result.counts, {"changed": 1})
+
+    def test_demo_preserves_added_and_modified_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "demo"
+            demo.mkdir()
+            with patch("copycheck.example.tempfile.mkdtemp", return_value=str(demo)):
+                self.win.demo.click()
+                self.wait()
+            user_file = self.win.left.path / "added.txt"
+            changed = self.win.right.path / "Documents" / "Notes.txt"
+            generated = self.win.left.path / "Documents" / "Notes.txt"
+            user_file.write_text("private")
+            changed.write_text("edited by user")
+            self.win.clear.click()
+            self.assertEqual(user_file.read_text(), "private")
+            self.assertEqual(changed.read_text(), "edited by user")
+            self.assertFalse(generated.exists())
+
+    def test_export_cancel_keeps_selection_and_previous_report(self):
+        self.win.demo.click()
+        self.wait()
+        self.win.filters["missing"].click()
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "previous.csv"
+            report.write_bytes(b"old")
+            from copycheck.engine import Cancelled
+
+            def slow_save(*args, cancel, **kwargs):
+                if cancel.wait(2):
+                    raise Cancelled()
+
+            with (
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(report), "")),
+                patch("copycheck.gui.save_csv", side_effect=slow_save),
+            ):
+                self.win.csv.click()
+                self.assertFalse(self.win.left.isEnabled())
+                self.win.start.click()
+                self.wait()
+            self.assertEqual(report.read_bytes(), b"old")
+            self.assertTrue(self.win.csv.isVisible())
+            self.assertEqual(self.win.model.rowCount(), 2)
+
+    def test_select_any_candidate_in_inspector(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QComboBox, QPushButton
+
+        from copycheck.i18n import t
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, backup = root / "a", root / "b"
+            source.mkdir()
+            backup.mkdir()
+            (source / "old").write_bytes(b"data")
+            for name in ("first", "second"):
+                (backup / name).write_bytes(b"data")
+            self.win.left.set_path(source)
+            self.win.right.set_path(backup)
+            self.win.start.click()
+            self.wait()
+            self.win.filters["missing"].click()
+
+            def choose():
+                dialog = self.app.activeModalWidget()
+                try:
+                    choices = dialog.findChild(QComboBox)
+                    choices.setCurrentIndex(1)
+                    buttons = [
+                        item
+                        for item in dialog.findChildren(QPushButton)
+                        if item.text() == t("locate")
+                    ]
+                    buttons[-1].click()
+                finally:
+                    dialog.accept()
+
+            with patch("copycheck.widgets.locate") as locate:
+                QTimer.singleShot(0, choose)
+                self.win.open_row(0)
+            locate.assert_called_once_with(backup.resolve() / "second")
 
     def test_cancel_releases_controls(self):
         self.win.demo.click()

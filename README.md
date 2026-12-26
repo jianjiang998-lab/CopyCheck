@@ -16,7 +16,7 @@ CopyCheck reads both folders locally and compares each file by relative path, by
 
 ## Try it in a minute
 
-1. Get the archive for your computer from [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases/latest). Extract it fully. On Apple silicon open `CopyCheck.app`. On Windows x64 open `CopyCheck.exe` inside the folder. On Linux x64 run `./CopyCheck/CopyCheck` from the extraction directory.
+1. Get the archive for your computer from [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases/latest). Extract it fully. On a Mac, choose `arm64` for Apple silicon or `x86_64` for Intel, then open `CopyCheck.app`. On Windows x64 open `CopyCheck.exe` inside the folder. On Linux x64 run `./CopyCheck/CopyCheck` from the extraction directory.
 2. Click **Try an example**. The app creates two tiny temporary folders and runs the real comparison. Open `Documents/Notes.txt` to see why two nine-byte files differ. Find the two entries for `Packing list.txt` to see a possible move.
 3. Click **Clear selection**, then choose or drop your own folders. Select equivalent roots, e.g. `Photos` on each drive. Pause edits and sync activity, and download any cloud placeholders first.
 4. Choose **Compare**. Filter by status, search paths, or sort columns. Double-click a row for file locations, sizes, hashes and read errors. **Export CSV** includes every row, even when a filter is active.
@@ -33,7 +33,7 @@ The standalone downloads include the runtime. The macOS build is ad-hoc signed a
 | Extra | Only the backup contains this path. |
 | Unchecked | A read failed, a file changed during the scan, or a link or special file was encountered. Inspect the row and check again. |
 
-A missing file and an extra file with identical content receive a **possible move** hint. Both rows stay visible. With multiple candidates, the inspector shows the count and one example. The app leaves copying, renaming and deletion to you.
+A missing file and an extra file with identical content receive a **possible move** hint. Both rows stay visible. When there are multiple candidates, select any path in the inspector and open its location. CSV reports include the first candidate and the total count. The app leaves copying, renaming and deletion to you.
 
 ### Check a drive again later
 
@@ -43,10 +43,11 @@ A manifest describes the **source**, even if the backup differs. Empty sources a
 
 ### What is covered
 
+- During a two-folder comparison, a hard link shared across the two trees is marked **Unchecked**. Editing either name would also change the other. Manifests store content hashes and cannot determine whether the original still shares that file.
 - All regular files, including hidden and zero-byte files. **Skip system files** optionally excludes only `.DS_Store`, `Thumbs.db` and `desktop.ini`, case-insensitively. Verification uses the saved setting.
 - Exact case-sensitive relative paths. Differences in Unicode representation can appear as missing and extra pairs across file systems. Empty directories, file permissions, timestamps, resource forks, extended attributes and alternate data streams are outside the content check.
-- Reads use 1 MiB chunks. Memory also scales with file count. The scanner checks file identity, size and timestamps and inventories each folder again after hashing. A live scan cannot freeze a changing filesystem. Stop writes and repeat if files were being edited.
-- Export outside the scanned folders. CSV uses UTF-8 with a BOM and escapes formula-like cells with an apostrophe. For later verification, use JSON.
+- Reads use 1 MiB chunks. Memory also scales with file count. The scanner checks file identity, size and timestamps, inventories each folder again after hashing and retries once if the directory listing changes during the final check. A live scan cannot freeze a changing filesystem. Stop writes and repeat if files were being edited.
+- Export outside the scanned folders. Large exports run in the background. Stopping an export before it finishes writing keeps the existing report intact. CSV uses UTF-8 with a BOM and escapes formula-like cells with an apostrophe. For later verification, use JSON.
 - Before removing originals, review unchecked items, exclusions and differences, and test a restore of important files.
 
 ## Command line
