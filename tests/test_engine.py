@@ -172,6 +172,33 @@ class VerificationTests(unittest.TestCase):
             save_csv(self.left / "do-not-write.csv", result, replace=True)
         self.assertFalse((self.left / "do-not-write.csv").exists())
 
+    def test_export_on_filesystem_without_hard_links(self):
+        self.populate({"small": b"abc"}, {"small": b"abc"})
+        result = self.compare()
+        with patch("copycheck.reports.os.link", side_effect=OSError("unsupported")):
+            save_manifest(self.manifest, result)
+        self.assertEqual(run("verify", self.manifest, self.right).exit_code, 0)
+
+    def test_partial_export_keeps_existing_report(self):
+        report = self.base / "baseline.csv"
+        report.write_bytes(b"original")
+        self.populate({"small": b"abc"}, {})
+        with (
+            patch("copycheck.reports.safe_cell", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            save_csv(report, self.compare(), replace=True)
+        self.assertEqual(report.read_bytes(), b"original")
+        self.assertFalse(list(self.base.glob(".copycheck-*")))
+
+    def test_interrupted_read_leaves_no_manifest(self):
+        self.populate({"interrupted": b"a"}, {})
+        with patch("copycheck.engine.os.open", side_effect=PermissionError("denied")):
+            result = run("snapshot", self.left)
+        with self.assertRaisesRegex(CheckError, "incomplete"):
+            save_manifest(self.manifest, result)
+        self.assertFalse(self.manifest.exists())
+
     def test_cli(self):
         self.populate({"f": b"abc"}, {})
         command = [sys.executable, "-m", "copycheck"]

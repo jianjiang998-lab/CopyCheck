@@ -1,6 +1,7 @@
 """Build, launch-test and archive CopyCheck on the current operating system."""
 
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -60,6 +61,15 @@ def build():
     binary = bundle / ("CopyCheck.exe" if windows else "CopyCheck")
     if mac:
         binary = bundle / "Contents/MacOS/CopyCheck"
+        plist = bundle / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info.update(
+            CFBundleShortVersionString=__version__,
+            CFBundleVersion=__version__,
+            CFBundleLocalizations=["en", "zh-Hans"],
+        )
+        plist.write_bytes(plistlib.dumps(info))
+        subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
     subprocess.run([binary.resolve(), "--self-test"], timeout=60, check=True)
 

@@ -148,6 +148,15 @@ def folder(path: Path) -> Path:
     return path.resolve(strict=True)
 
 
+def overlaps(a: Path, b: Path) -> bool:
+    # Path comparison alone misses differently cased ancestors on macOS.
+    return (
+        a.samefile(b)
+        or any(a.samefile(parent) for parent in b.parents)
+        or any(b.samefile(parent) for parent in a.parents)
+    )
+
+
 def io_error(exc: OSError) -> str:
     return f"read: {exc.strerror or type(exc).__name__}"
 
@@ -301,11 +310,7 @@ def run(
         if not target:
             raise CheckError("folder_required")
         target = folder(target)
-        if mode == "compare" and (
-            origin.is_relative_to(target)
-            or target.is_relative_to(origin)
-            or origin.samefile(target)
-        ):
+        if mode == "compare" and overlaps(origin, target):
             raise CheckError("overlap")
         backup = Inventory(ignore_system=ignore_system)
         trees.append(Tree(target, 1, backup))
