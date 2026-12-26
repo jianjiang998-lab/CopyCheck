@@ -12,13 +12,13 @@
 
 CopyCheck reads both folders locally and compares each file by relative path, byte count and SHA-256. It identifies missing, changed, extra and unreadable files, including changes that leave the file size unchanged. No account, server, AI model or internet connection is needed.
 
-![Example comparison showing two missing files, one changed file and two extras](assets/desktop.png)
+![Drop a source folder and a backup folder into CopyCheck](assets/home.png)
 
 ## Try it in a minute
 
 1. Get the archive for your computer from [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases/latest). Extract it fully. On a Mac, choose `universal2` for Intel or Apple silicon, or the smaller `arm64` download for Apple silicon. Open `CopyCheck.app`. On Windows x64 open `CopyCheck.exe` inside the folder. On Linux x64 run `./CopyCheck/CopyCheck` from the extraction directory.
 2. Click **Try an example**. The app creates two tiny temporary folders and runs the real comparison. Open `Documents/Notes.txt` to see why two nine-byte files differ. Find the two entries for `Packing list.txt` to see a possible move.
-3. Click **Clear selection**, then choose or drop your own folders. Select equivalent roots, e.g. `Photos` on each drive. Pause edits and sync activity, and download any cloud placeholders first.
+3. Click **Exit example**, then choose or drop your own folders. Select equivalent roots, e.g. `Photos` on each drive. Pause edits and sync activity, and download any cloud placeholders first.
 4. Choose **Compare**. Filter by status, search paths, or sort columns. Double-click a row for file locations, sizes, hashes and read errors. **Export CSV** includes every row, even when a filter is active.
 
 The standalone downloads include the runtime. The Windows build has no publisher certificate. You can also [run from source](#run-or-build-from-source).
@@ -32,6 +32,10 @@ The current Mac downloads are ad-hoc signed and have no Apple notarization. Use 
 3. Stop if the checksum differs or macOS reports damage or malware. If the only issue is an unidentified developer and you trust the source, see [Apple’s guidance](https://support.apple.com/en-us/102445). Leave system security protections enabled.
 
 ## Reading the result
+
+![Example comparison showing two missing files, one changed file and two extras](assets/desktop.png)
+
+When the results contain both matches and issues, choose **Review** to hide matches. Press `⌘ F` on Mac or `Ctrl F` on Windows and Linux to search paths. Press `Esc` to clear filters. Press Return on a selected row or click its arrow to inspect the file. During a scan or export, `Esc` requests cancellation.
 
 | Status | Meaning |
 | --- | --- |

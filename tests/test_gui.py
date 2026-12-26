@@ -34,6 +34,89 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(self.win.worker)
         self.app.processEvents()
 
+    def test_review_search_and_reset(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        win = self.win
+        win.resize(920, 590)
+        win.demo.click()
+        self.wait()
+        self.assertTrue(win.left.compact)
+        self.assertTrue(win.filters["review"].isVisible())
+        win.filters["review"].click()
+        self.assertEqual(win.model.rowCount(), 5)
+        self.assertTrue(all(row.status != "same" for row in win.model.rows))
+        win.search.setText("no-such-file")
+        win.apply_filter()
+        self.assertTrue(win.no_results.isVisible())
+        win.reset.click()
+        self.assertEqual(win.model.rowCount(), 8)
+        self.assertEqual(win.search.text(), "")
+        self.assertFalse(win.no_results.isVisible())
+
+        win.activateWindow()
+        win.table.setFocus()
+        self.app.processEvents()
+        win.table.selectRow(1)
+        with patch("copycheck.gui.inspector") as inspect:
+            QTest.keyClick(win.table, Qt.Key_Return)
+            inspect.assert_called_once_with(win, win.model.rows[1], win.result)
+        win.search.setFocus()
+        win.search.setText("notes")
+        win.apply_filter()
+        QTest.keyClick(win.search, Qt.Key_Escape)
+        self.assertEqual(win.model.rowCount(), 8)
+
+    def test_remove_one_folder_and_replace_example(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as tmp:
+            source, backup = Path(tmp) / "Original", Path(tmp) / "Backup"
+            source.mkdir()
+            backup.mkdir()
+            win.left.set_path(source)
+            win.right.set_path(backup)
+            self.assertTrue(win.start.isEnabled())
+            self.assertTrue(win.left.remove.isVisible())
+            win.right.remove.click()
+            self.assertEqual(win.left.path, source)
+            self.assertIsNone(win.right.path)
+            self.assertFalse(win.start.isEnabled())
+            win.clear.click()
+            win.demo.click()
+            self.wait()
+            example = win.example.root
+            win.left.set_path(source)
+            self.assertFalse(example.exists())
+            self.assertFalse(win.left.compact)
+            self.assertEqual(win.left.path, source)
+            self.assertIsNone(win.right.path)
+            self.assertFalse(win.start.isEnabled())
+
+    def test_modes_and_language_fit_compact_window(self):
+        from copycheck import i18n
+
+        win = self.win
+        win.resize(920, 590)
+        for language in (False, True):
+            if language != i18n.chinese:
+                win.language.click()
+            for mode in ("snapshot", "verify", "compare"):
+                win.tabs[mode].click()
+                self.app.processEvents()
+                self.assertTrue(win.start.isVisible())
+                self.assertEqual(win.left.isVisible(), mode != "verify")
+                self.assertEqual(win.reference.isVisible(), mode == "verify")
+                self.assertEqual(win.right.isVisible(), mode != "snapshot")
+                self.assertEqual(win.ignore.isVisible(), mode != "verify")
+                self.assertEqual(win.demo.isVisible(), mode == "compare")
+                self.assertTrue(
+                    win.rect().contains(win.start.mapTo(win, win.start.rect().center()))
+                )
+                for picker in win.pickers:
+                    if picker.isVisible():
+                        self.assertGreaterEqual(picker.height(), 220)
+
     def test_demo_filter_swap_export(self):
         self.assertFalse(self.win.start.isEnabled())
         self.win.demo.click()
