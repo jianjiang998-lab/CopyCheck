@@ -21,7 +21,15 @@ CopyCheck reads both folders locally and compares each file by relative path, by
 3. Click **Clear selection**, then choose or drop your own folders. Select equivalent roots, e.g. `Photos` on each drive. Pause edits and sync activity, and download any cloud placeholders first.
 4. Choose **Compare**. Filter by status, search paths, or sort columns. Double-click a row for file locations, sizes, hashes and read errors. **Export CSV** includes every row, even when a filter is active.
 
-The standalone downloads include the runtime. The macOS build is ad-hoc signed and has no Apple notarization. The Windows build has no publisher certificate. Your OS may prompt you on first launch. The source instructions below are another way to run it.
+The standalone downloads include the runtime. The Windows build has no publisher certificate. You can also [run from source](#run-or-build-from-source).
+
+### First launch on macOS
+
+The current Mac downloads are ad-hoc signed and have no Apple notarization. Use the [releases in this repository](https://github.com/jianjiang998-lab/CopyCheck/releases).
+
+1. In Terminal, type `shasum -a 256` followed by a space. Drag the downloaded ZIP into the window and press Return.
+2. Compare the result with the entry for that filename in the same release’s `SHA256SUMS.txt`. A match confirms the file agrees with the published checksum. It cannot establish that the software is safe.
+3. Stop if the checksum differs or macOS reports damage or malware. If the only issue is an unidentified developer and you trust the source, see [Apple’s guidance](https://support.apple.com/en-us/102445). Leave system security protections enabled.
 
 ## Reading the result
 
@@ -64,7 +72,24 @@ python -m copycheck verify photos.json "/backup/Photos" --csv later.csv
 
 ## Run or build from source
 
-Use a fresh virtual environment. On Windows activate it with `.venv\Scripts\activate`.
+### Develop on macOS or Linux
+
+Use Python 3.11 and run `make` in the repository root for the command list. Development, testing and local builds work without an Apple Developer Program membership. To work on the engine alone, run `make test-core` with just Python.
+
+```sh
+make setup
+make run
+make test
+make package
+```
+
+Setup installs dependencies into a local `.venv` over the network. Use `make setup PYTHON=python3.11` to select an interpreter. After editing, run `make run` to try your change. Close the window and run `make test` for the full suite and offline example. Use `make package` only when you need a standalone build. It does not submit anything to Apple or publish files.
+
+Start with **Try an example**. Compare the files created in `copycheck/example.py` with the checks in `copycheck/engine.py`. For engine changes, reproduce the problem in a temporary directory in `tests/test_engine.py`. See `copycheck/gui.py` for the UI, `copycheck/reports.py` for exports and `tests/test_gui.py` for desktop tests.
+
+### Use Python directly
+
+Without Make, use Python 3.11 or newer. On Windows replace the `source` line with `.venv\Scripts\activate`.
 
 ```sh
 python -m venv .venv

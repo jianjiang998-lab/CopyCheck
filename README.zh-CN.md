@@ -19,7 +19,15 @@
 3. 点击 **清空选择**，选择或拖入自己的两个文件夹。两边应选择对应的根目录，例如都选“照片”。先暂停同步和修改，确认云端占位文件已下载。
 4. 点击 **开始核对**。可以按状态筛选、搜索路径、点击表头排序。双击一行查看校验值和文件位置。**导出 CSV** 会包含全部记录。
 
-桌面包已包含运行环境。Mac 版使用本地临时签名，尚未经过 Apple 公证。Windows 版没有发行者证书。首次打开时系统可能提示确认。也可以按文末说明从源码运行。
+桌面包已包含运行环境。Windows 版没有发行者证书。也可以直接[从源码运行](#从源码运行)。
+
+### Mac 首次打开
+
+目前的 Mac 包使用临时签名，尚未经过 Apple 公证。建议从本仓库的 [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases) 下载。
+
+1. 在终端输入 `shasum -a 256`，再加一个空格，把下载的 ZIP 文件拖进终端，按回车。
+2. 将结果与同一版本 `SHA256SUMS.txt` 中对应文件名的校验值逐字比较。校验值一致只能说明文件与发布记录相符，无法证明软件安全。
+3. 如果校验不一致，或系统提示文件损坏、会危害电脑，请停止打开。如果只是无法验证开发者，且你信任来源，可以参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。无需关闭系统安全保护。
 
 ## 怎样看结果
 
@@ -62,7 +70,24 @@ python -m copycheck verify photos.json "/备份盘/照片" --csv later.csv
 
 ## 从源码运行
 
-建议新建虚拟环境。Windows 使用 `.venv\Scripts\activate` 激活环境。
+### 在 Mac 或 Linux 上开发
+
+建议使用 Python 3.11。在仓库根目录运行 `make` 可以查看命令。日常开发、测试和本机打包无需 Apple 开发者会员。只研究核对算法时，直接运行 `make test-core`，无需安装界面依赖。
+
+```sh
+make setup
+make run
+make test
+make package
+```
+
+`make setup` 首次联网安装依赖，使用项目内的 `.venv`，可用 `make setup PYTHON=python3.11` 指定解释器。改完代码后，运行 `make run` 查看界面，关闭窗口后运行 `make test` 做完整测试和示例自检。只有需要生成桌面包时才用 `make package`。打包命令不会提交公证或发布文件。
+
+想了解代码，可以从 **试用示例** 开始。先看 `copycheck/example.py` 生成了哪些文件，再看 `copycheck/engine.py` 怎样发现差异。修改核对逻辑时，在 `tests/test_engine.py` 里先用临时目录复现问题。界面和导出分别见 `copycheck/gui.py`、`copycheck/reports.py`，界面测试在 `tests/test_gui.py`。
+
+### 直接使用 Python
+
+如未安装 Make，也可以使用 Python 3.11 或更高版本。Windows 将下面的 `source` 一行换成 `.venv\Scripts\activate`。
 
 ```sh
 python -m venv .venv
