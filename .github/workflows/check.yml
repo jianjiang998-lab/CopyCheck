@@ -11,8 +11,13 @@ on:
         default: macos-26
         options:
           - macos-26
+          - macos-26-intel
           - macos-15-intel
           - macos-15
+      macos_only:
+        description: Run only the macOS build and its tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
           - ubuntu-22.04
           - windows-latest
           - ${{ inputs.macos_runner || 'macos-26' }}
+        exclude: ${{ fromJSON(inputs.macos_only && '[{"os":"ubuntu-22.04"},{"os":"windows-latest"}]' || '[]') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
