@@ -16,7 +16,7 @@ CopyCheck reads both folders locally and compares each file by relative path, by
 
 ## Try it in a minute
 
-1. Get the archive for your computer from [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases/latest). Extract it fully. On a Mac, choose `arm64` for Apple silicon or `x86_64` for Intel, then open `CopyCheck.app`. On Windows x64 open `CopyCheck.exe` inside the folder. On Linux x64 run `./CopyCheck/CopyCheck` from the extraction directory.
+1. Get the archive for your computer from [Releases](https://github.com/jianjiang998-lab/CopyCheck/releases/latest). Extract it fully. On a Mac, choose `universal2` for Intel or Apple silicon, or the smaller `arm64` download for Apple silicon. Open `CopyCheck.app`. On Windows x64 open `CopyCheck.exe` inside the folder. On Linux x64 run `./CopyCheck/CopyCheck` from the extraction directory.
 2. Click **Try an example**. The app creates two tiny temporary folders and runs the real comparison. Open `Documents/Notes.txt` to see why two nine-byte files differ. Find the two entries for `Packing list.txt` to see a possible move.
 3. Click **Clear selection**, then choose or drop your own folders. Select equivalent roots, e.g. `Photos` on each drive. Pause edits and sync activity, and download any cloud placeholders first.
 4. Choose **Compare**. Filter by status, search paths, or sort columns. Double-click a row for file locations, sizes, hashes and read errors. **Export CSV** includes every row, even when a filter is active.
@@ -74,7 +74,7 @@ python -m copycheck.gui
 python -m unittest discover -s tests -v
 ```
 
-For a standalone package, install `python -m pip install ".[desktop,build]"` and run `python build_desktop.py` on the target OS. The script runs an offline end-to-end example in the packaged executable before archiving it in `dist/`. Linux requires a graphical desktop and the system libraries used by Qt.
+For a standalone package, install `python -m pip install ".[desktop,build]"` and run `python build_desktop.py` on the target OS. On macOS, use a universal2 Python from python.org and `python build_desktop.py --universal2` for a dual-architecture build. The script runs an offline end-to-end example in the packaged executable before archiving it in `dist/`. Linux requires a graphical desktop and the system libraries used by Qt.
 
 If you find an issue, include your OS, app version and a small invented folder layout in a [bug report](https://github.com/jianjiang998-lab/CopyCheck/issues). Keep personal filenames, reports and manifests private.
 

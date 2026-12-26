@@ -14,7 +14,7 @@
 
 ## 第一次使用
 
-1. 在 [下载页](https://github.com/jianjiang998-lab/CopyCheck/releases/latest) 选择对应系统的压缩包，完整解压。苹果芯片 Mac 选择 `arm64`，Intel Mac 选择 `x86_64`，解压后打开 `CopyCheck.app`。Windows x64 打开文件夹中的 `CopyCheck.exe`，Linux x64 在解压目录执行 `./CopyCheck/CopyCheck`。
+1. 在 [下载页](https://github.com/jianjiang998-lab/CopyCheck/releases/latest) 选择对应系统的压缩包，完整解压。Mac 通用包选择 `universal2`，苹果芯片 Mac 也可以选择体积更小的 `arm64`，解压后打开 `CopyCheck.app`。Windows x64 打开文件夹中的 `CopyCheck.exe`，Linux x64 在解压目录执行 `./CopyCheck/CopyCheck`。
 2. 点击 **试用示例**。程序会临时创建两组文件并实际核对。双击 `Documents/Notes.txt`，可以看到两个同为 9 字节的文件有不同的校验值。再看 `Packing list.txt`，它在另一边换了位置。
 3. 点击 **清空选择**，选择或拖入自己的两个文件夹。两边应选择对应的根目录，例如都选“照片”。先暂停同步和修改，确认云端占位文件已下载。
 4. 点击 **开始核对**。可以按状态筛选、搜索路径、点击表头排序。双击一行查看校验值和文件位置。**导出 CSV** 会包含全部记录。
@@ -72,7 +72,7 @@ python -m copycheck.gui
 python -m unittest discover -s tests -v
 ```
 
-如需打包，先运行 `python -m pip install ".[desktop,build]"`，再运行 `python build_desktop.py`。脚本会在当前系统构建桌面版，用打包后的程序跑一次示例自检，然后将压缩包写入 `dist/`。Linux 需要桌面环境和 Qt 使用的系统库。
+如需打包，先运行 `python -m pip install ".[desktop,build]"`，再运行 `python build_desktop.py`。Mac 通用包需要 python.org 提供的 universal2 版 Python，打包命令为 `python build_desktop.py --universal2`。脚本会在当前系统构建桌面版，用打包后的程序跑一次示例自检，然后将压缩包写入 `dist/`。Linux 需要桌面环境和 Qt 使用的系统库。
 
 欢迎在 [Issues](https://github.com/jianjiang998-lab/CopyCheck/issues) 提交系统版本、应用版本和能复现问题的虚构目录结构。请隐去个人文件名和清单内容。
 

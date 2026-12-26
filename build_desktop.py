@@ -1,5 +1,6 @@
 """Build, launch-test and archive CopyCheck on the current operating system."""
 
+import argparse
 import platform
 import plistlib
 import shutil
@@ -28,9 +29,11 @@ def copy_notices():
     shutil.copy(package.locate_file(license_file), folder / "PyInstaller.txt")
 
 
-def build():
+def build(universal2=False):
     mac = sys.platform == "darwin"
     windows = sys.platform == "win32"
+    if universal2 and not mac:
+        raise SystemExit("--universal2 requires macOS and a universal2 Python installation")
     copy_notices()
     options = [
         "--noconfirm",
@@ -55,6 +58,13 @@ def build():
     if mac:
         options += ["--osx-bundle-identifier", "io.github.jianjiang998-lab.CopyCheck"]
 
+    if universal2:
+        options += ["--target-arch", "universal2"]
+        # The python.org framework also ships the library used by _hashlib.
+        crypto = Path(sys.base_prefix) / "lib/libcrypto.3.dylib"
+        if crypto.is_file():
+            options += ["--add-binary", f"{crypto}:."]
+
     subprocess.run([sys.executable, "-m", "PyInstaller", *options, "desktop.py"], check=True)
     dist = Path("dist")
     bundle = dist / ("CopyCheck.app" if mac else "CopyCheck")
@@ -75,6 +85,9 @@ def build():
 
     system = "macOS" if mac else platform.system()
     arch = platform.machine().lower().replace("amd64", "x86_64")
+    if universal2:
+        subprocess.run(["lipo", binary, "-verify_arch", "arm64", "x86_64"], check=True)
+        arch = "universal2"
     name = str(dist / f"CopyCheck-{__version__}-{system}-{arch}")
     if mac:
         subprocess.run(["ditto", "-c", "-k", "--keepParent", bundle, name + ".zip"], check=True)
@@ -87,4 +100,8 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--universal2", action="store_true", help="Build for Intel and Apple silicon"
+    )
+    build(parser.parse_args().universal2)

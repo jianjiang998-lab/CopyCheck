@@ -8,8 +8,9 @@ on:
       macos_runner:
         description: macOS runner for this build
         type: choice
-        default: macos-15-intel
+        default: macos-26
         options:
+          - macos-26
           - macos-15-intel
           - macos-15
 
@@ -27,7 +28,7 @@ jobs:
         os:
           - ubuntu-22.04
           - windows-latest
-          - ${{ inputs.macos_runner || 'macos-15-intel' }}
+          - ${{ inputs.macos_runner || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
