@@ -5,7 +5,69 @@ from PySide6.QtCore import QLocale
 chinese = QLocale.system().language() == QLocale.Language.Chinese
 
 TEXT = {
-    "compare": ("对比文件夹", "Compare folders"),
+    "compare": ("对比文件夹", "Compare"),
+    "duplicates": ("查找重复", "Duplicates"),
+    "initial_duplicates": ("查找重复文件", "Find duplicate files"),
+    "guide_duplicates": (
+        "先比较大小，再核对文件内容。即使文件名不同也能找到，只列出结果。",
+        "Compare sizes and SHA-256, even for renamed copies. No files are deleted.",
+    ),
+    "ready_duplicates": ("可以开始查重了", "Ready to find duplicates"),
+    "folder": ("待扫描文件夹", "Folder to scan"),
+    "start_duplicates": ("开始查重", "Find duplicates"),
+    "min_size": ("最小文件", "Minimum"),
+    "min_all": ("所有非空文件", "All nonempty files"),
+    "bad_minimum": ("文件大小下限应至少为 1 字节。", "Minimum size must be at least one byte."),
+    "one_group": ("1 组重复文件", "1 duplicate group"),
+    "groups": ("{n} 组重复文件", "{n} duplicate groups"),
+    "repeated": ("重复内容 {size}", "{size} repeated"),
+    "dup_hint": (
+        "按每组保留一份计算。硬链接只计一次，实际占用空间可能不同。",
+        "Counts all but one copy per group. Hard links count once. Disk usage can differ.",
+    ),
+    "no_duplicates": ("未发现重复文件", "No duplicates found"),
+    "not_checked": ("{n} 项未验证", "{n} unchecked"),
+    "dup_none": (
+        "当前范围内没有发现内容相同的非空文件。",
+        "No matching nonempty files in this scan.",
+    ),
+    "dup_limit": (
+        "仅列出重复文件和未验证项。可调整大小下限后再试。",
+        "Only duplicates and unchecked items are listed. Try a lower minimum size.",
+    ),
+    "dup_scan": (
+        "扫描 {n} 项   ·   显示 {shown} 项   ·   {s} 秒",
+        "{n} scanned   ·   {shown} shown   ·   {s} s",
+    ),
+    "duplicate": ("重复", "Duplicate"),
+    "duplicate_tip": (
+        "这些文件的大小和 SHA-256 相同。请核实用途，程序不会删除任何文件。",
+        "These files have the same size and SHA-256. Check their purpose. No files are deleted.",
+    ),
+    "group": ("分组", "Group"),
+    "copies": ("组内份数", "Copies"),
+    "group_title": ("第 {g} 组 · 共 {n} 份", "Group {g} · {n} copies"),
+    "file_size": ("文件大小", "File size"),
+    "pause": ("暂停", "Pause"),
+    "resume": ("继续", "Resume"),
+    "paused": ("已暂停扫描", "Scan paused"),
+    "stopped": ("已停止扫描", "Scan stopped"),
+    "more_reports": ("更多导出", "More exports"),
+    "view_csv": ("导出当前列表 CSV", "Current view as CSV"),
+    "view_html": ("导出当前列表 HTML", "Current view as HTML"),
+    "all_html": ("导出全部 HTML", "All results as HTML"),
+    "file_type": ("全部类型", "All types"),
+    "images": ("图片", "Images"),
+    "videos": ("视频", "Videos"),
+    "audio": ("音频", "Audio"),
+    "documents": ("文档", "Documents"),
+    "archives": ("压缩包", "Archives"),
+    "others": ("其他", "Other"),
+    "repeat_scan": ("重新查重", "Scan again"),
+    "dup_help": (
+        "查找重复文件\n选择一个文件夹，可设置文件大小下限。先按大小筛选，再核对 SHA-256。空文件不参与，硬链接只计一次。每组保留一份后其余文件的逻辑大小为重复内容量，实际磁盘占用可能不同。",
+        "Find duplicates\nChoose a folder and a minimum size. Files with matching sizes are checked by SHA-256. Empty files are skipped and hard links count once. Repeated bytes count all but one copy per group. Disk usage can differ.",
+    ),
     "snapshot": ("创建清单", "Create manifest"),
     "verify": ("按清单复查", "Verify manifest"),
     "start_compare": ("开始核对", "Compare"),
@@ -115,7 +177,7 @@ TEXT = {
     "save_stopped": ("已停止保存", "Save cancelled"),
     "saved": ("已保存至", "Saved to"),
     "details": ("文件详情", "File details"),
-    "detail_hint": ("双击文件查看详情", "Double-click a file for details"),
+    "detail_hint": ("双击文件查看详情", "Double-click for details"),
     "locate": ("显示位置", "Show in folder"),
     "moved": ("可能改名或移动", "Possible rename or move"),
     "multiple": (
@@ -193,14 +255,14 @@ TEXT = {
     "recorded_tip": ("已读取文件并生成 SHA-256。", "File read and SHA-256 computed."),
     "help_body": (
         (
-            "对比文件夹\n选择同一级别的原文件夹与备份文件夹。程序只读取文件，按相对路径区分大小写，逐字节读取并计算 SHA-256。遇到差异，双击结果可查看位置和校验值。\n\n"
-            "创建清单与复查\n把原文件的清单保存在核对范围外。今后选择清单和备份即可复查。清单只包含文件信息，不能用来恢复文件。CSV 导出包含全部结果。\n\n"
+            "对比文件夹\n选择同一级别的原文件夹与备份文件夹。程序只读取文件，按相对路径区分大小写，逐字节读取并计算 SHA-256。遇到差异，双击结果可查看位置和校验值。扫描中可暂停、继续或停止。退出应用后需要重新扫描。\n\n"
+            "创建清单与复查\n把原文件的清单保存在核对范围外。今后选择清单和备份即可复查。清单只包含文件信息，不能用来恢复文件。“导出 CSV”包含全部结果。“更多导出”可将当前筛选的结果保存为 CSV 或离线 HTML。文件类型按扩展名识别。\n\n"
             "核对范围\n包含隐藏文件。空目录、权限、扩展属性和时间戳不参与内容比较。跨目录共享的硬链接、符号链接、特殊文件及读取失败的项目会标记为未验证。核对期间请暂停编辑和同步，并确保云端文件已下载。\n\n"
             "同内容的改名提示只是线索。删除原件前，请先确认所有差异、未验证项和忽略规则，并试着从备份恢复重要文件。"
         ),
         (
-            "Compare folders\nSelect matching folder roots. CopyCheck reads files locally and compares case-sensitive relative paths, sizes and SHA-256 checksums. Double-click a row to inspect it.\n\n"
-            "Create and verify manifests\nSave a source manifest outside the scanned folders. Later, select it and your backup. A manifest stores file information only and cannot restore files. CSV exports include all rows.\n\n"
+            "Compare folders\nSelect matching folder roots. CopyCheck reads files locally and compares case-sensitive relative paths, sizes and SHA-256 checksums. Double-click a row to inspect it. Pause and resume within a session. Closing the app discards progress.\n\n"
+            "Create and verify manifests\nSave a source manifest outside the scanned folders. Later, select it and your backup. A manifest stores file information only and cannot restore files. Export CSV includes all rows. More exports saves the current view as CSV or offline HTML. File types are based on extensions.\n\n"
             "Scope\nHidden files are included. Empty folders, permissions, extended attributes and timestamps are excluded from comparison. Shared hard links, symbolic links, special files and read failures are marked unchecked. Pause edits and syncing and download cloud files first.\n\n"
             "Move hints are candidates. Before removing originals, review differences, unchecked items and exclusions, and try restoring important files."
         ),

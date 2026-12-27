@@ -206,9 +206,36 @@ def safe_cell(value):
     )
 
 
-def save_csv(path: Path, result: Result, replace=False, *, cancel=None):
+def save_csv(path: Path, result: Result, replace=False, *, cancel=None, rows=None):
     with output(path, result, replace, encoding="utf-8-sig", cancel=cancel) as stream:
         writer = csv.writer(stream)
+        records = result.rows if rows is None else rows
+        if result.mode == "duplicates":
+            writer.writerow(
+                [
+                    "group",
+                    "copies",
+                    "relative_path",
+                    "bytes",
+                    "sha256",
+                    "error",
+                    "min_bytes",
+                    "ignore_system",
+                ]
+            )
+            for row in records:
+                check_cancelled(cancel)
+                group = row.group
+                values = (
+                    group.number if group else "",
+                    len(group.paths) if group else "",
+                    row.path,
+                    *fields(row.left),
+                    result.min_bytes,
+                    result.source.ignore_system,
+                )
+                writer.writerow([safe_cell(value) for value in values])
+            return
         writer.writerow(
             [
                 "status",
@@ -224,7 +251,7 @@ def save_csv(path: Path, result: Result, replace=False, *, cancel=None):
                 "ignore_system",
             ]
         )
-        for row in result.rows:
+        for row in records:
             check_cancelled(cancel)
             values = (
                 row.status,

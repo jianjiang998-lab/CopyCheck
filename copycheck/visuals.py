@@ -21,6 +21,7 @@ INK = "#182B3C"
 MUTED = "#607387"
 COLORS = {
     "all": INK,
+    "duplicate": "#275DB3",
     "review": "#975108",
     "same": GREEN,
     "recorded": GREEN,
@@ -31,6 +32,7 @@ COLORS = {
 }
 TINTS = {
     "all": "#E7EFF1",
+    "duplicate": "#E8F1FF",
     "review": "#FFF1DC",
     "same": "#E1F6EF",
     "recorded": "#E1F6EF",
@@ -40,6 +42,7 @@ TINTS = {
     "unverified": "#F2EAFC",
 }
 ACCENTS = {
+    "duplicate": "#568BEE",
     "same": "#10A88B",
     "recorded": "#10A88B",
     "missing": "#EF6773",
@@ -170,7 +173,15 @@ def illustration(kind, size):
     p = QPainter(canvas)
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(size / 48, size / 48)
-    artwork(p, kind)
+    if kind == "folder":
+        for dx, dy, name in ((1, -2, "backup"), (31, 25, "source")):
+            p.save()
+            p.translate(dx, dy)
+            p.scale(0.80, 0.80)
+            artwork(p, name)
+            p.restore()
+    else:
+        artwork(p, kind)
     p.end()
     canvas.setDevicePixelRatio(3)
     return canvas
@@ -261,7 +272,7 @@ def graphic(name, size=18, color=MUTED):
         p.drawEllipse(QPointF(10.5, 10.5), 7.8, 7.8)
         line(p, (16, 16), (21, 21))
         line(p, (7, 10.5), (9.5, 13), (14, 8.5))
-    elif name == "copy":
+    elif name in ("copy", "duplicates"):
         p.drawRoundedRect(QRectF(8, 8, 13, 13), 2, 2)
         line(p, (4, 16), (3, 16), (3, 3), (16, 3), (16, 4))
     elif name == "locate":
@@ -270,6 +281,10 @@ def graphic(name, size=18, color=MUTED):
         line(p, (10, 5), (4, 5), (4, 20), (19, 20), (19, 14))
     elif name == "check":
         line(p, (5, 12), (10, 17), (19, 7))
+    elif name == "pause":
+        stroke(p, color, 3)
+        line(p, (8, 5), (8, 19))
+        line(p, (16, 5), (16, 19))
     elif name == "clock":
         p.drawEllipse(QPointF(12, 12), 9, 9)
         line(p, (12, 7), (12, 12), (16, 14))
@@ -280,6 +295,9 @@ def graphic(name, size=18, color=MUTED):
         stroke(p, "#FFFFFF", 2.2)
         if name in ("same", "recorded"):
             line(p, (7, 12), (11, 15.5), (17, 9))
+        elif name == "duplicate":
+            p.drawRoundedRect(QRectF(10, 10, 7, 7), 1, 1)
+            line(p, (7, 13), (7, 7), (13, 7))
         elif name == "extra":
             line(p, (7.5, 12), (16.5, 12))
             line(p, (12, 7.5), (12, 16.5))
@@ -323,7 +341,7 @@ QPushButton:focus, QLineEdit:focus { border: 1px solid #15947F; }
 QPushButton#flat { background: transparent; color: #486073; border: 1px solid transparent; padding: 7px 8px; }
 QPushButton#flat:hover, QPushButton#flat:focus { background: #E9F1F3; color: #087B6B; }
 QPushButton#flat:disabled { color: #8F9EAB; }
-QPushButton#tab { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 8px 15px; color: #586C7E; font-size: 14px; font-weight: 550; }
+QPushButton#tab { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; color: #586C7E; font-size: 14px; font-weight: 550; }
 QPushButton#tab:hover { color: #007568; background: #E8EFF1; }
 QPushButton#tab:checked { background: white; border-color: #DCE6E9; color: #00796D; font-weight: 650; }
 QPushButton#tab:focus { border-color: #87C4BA; }
@@ -352,5 +370,12 @@ QScrollBar::handle:vertical { background: #C7D4DC; border-radius: 4px; min-heigh
 QScrollBar::handle:vertical:hover { background: #8DA8B6; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QPushButton[menuButton="true"] { padding: 8px 18px 8px 9px; text-align: center; }
+QPushButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 7px; }
+QMenu { background: white; color: #182B3C; border: 1px solid #DBE4EA; border-radius: 8px; padding: 5px; }
+QMenu::item { padding: 8px 20px 8px 26px; border-radius: 5px; }
+QMenu::item:selected { background: #E5F6F2; color: #00796D; }
+QMenu::item:disabled { color: #8FA3B2; }
+QMenu::separator { background: #DCE5E9; height: 1px; margin: 4px; }
 QToolTip { color: #FFFFFF; background: #203C49; border: 0; padding: 5px; }
 """

@@ -13,8 +13,8 @@ from pathlib import Path
 from threading import Event
 from typing import Literal
 
-Mode = Literal["compare", "snapshot", "verify"]
-Status = Literal["same", "missing", "changed", "extra", "unverified", "recorded"]
+Mode = Literal["compare", "snapshot", "verify", "duplicates"]
+Status = Literal["same", "missing", "changed", "extra", "unverified", "recorded", "duplicate"]
 SYSTEM_FILES = {".ds_store", "thumbs.db", "desktop.ini"}
 CHUNK = 1024 * 1024
 
@@ -47,6 +47,17 @@ class Inventory:
     identity: tuple[int, int] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DuplicateGroup:
+    number: int
+    size: int
+    paths: tuple[str, ...]
+
+    @property
+    def repeated_bytes(self) -> int:
+        return (len(self.paths) - 1) * self.size
+
+
 @dataclass(slots=True)
 class Row:
     path: str
@@ -54,6 +65,7 @@ class Row:
     left: Entry | None
     right: Entry | None
     candidates: tuple[str, ...] = ()
+    group: DuplicateGroup | None = None
 
     @property
     def candidate(self) -> str:
@@ -73,6 +85,12 @@ class Result:
     backup: Inventory | None
     rows: list[Row]
     elapsed: float
+    groups: tuple[DuplicateGroup, ...] = ()
+    min_bytes: int = 1
+
+    @property
+    def repeated_bytes(self) -> int:
+        return sum(group.repeated_bytes for group in self.groups)
 
     @property
     def counts(self) -> Counter:
@@ -81,7 +99,7 @@ class Result:
     @property
     def can_save(self) -> bool:
         return (
-            self.mode != "verify"
+            self.mode not in ("verify", "duplicates")
             and bool(self.source.files)
             and all(entry.digest for entry in self.source.files.values())
         )
@@ -89,6 +107,8 @@ class Result:
     @property
     def exit_code(self) -> int:
         counts = self.counts
+        if self.mode == "duplicates":
+            return 2 if counts["unverified"] else int(bool(self.groups))
         if counts["unverified"] or not self.source.files:
             return 2
         return int(any(counts[key] for key in ("missing", "changed", "extra")))
@@ -106,8 +126,15 @@ class Progress:
 
 
 class Monitor:
-    def __init__(self, cancel: Event | None, notify: Callable[[Progress], None] | None):
+    def __init__(
+        self,
+        cancel: Event | None,
+        notify: Callable[[Progress], None] | None,
+        pause: Event | None = None,
+    ):
         self.cancel = cancel
+        self.pause = pause
+        self.paused_seconds = 0.0
         self.notify = notify
         self.last = 0.0
         self.total = self.done = self.files = self.total_files = 0
@@ -115,6 +142,15 @@ class Monitor:
     def tick(self, phase: str, side: int, path: str, force: bool = False):
         if self.cancel and self.cancel.is_set():
             raise Cancelled()
+        if self.pause and self.pause.is_set():
+            began = time.monotonic()
+            while self.pause.is_set():
+                if self.cancel is None:
+                    time.sleep(0.05)
+                elif self.cancel.wait(0.05):
+                    raise Cancelled()
+            self.paused_seconds += time.monotonic() - began
+            force = True
         if self.notify and (force or time.monotonic() - self.last > 0.08):
             self.last = time.monotonic()
             self.notify(
@@ -330,6 +366,52 @@ def compare(left: Inventory, right: Inventory | None, monitor: Monitor | None = 
     return rows
 
 
+def duplicate_candidates(tree: Tree, minimum: int, monitor: Monitor) -> list[str]:
+    """Only distinct, equally sized files can contribute a repeated copy.
+
+    Keep every stamp for the final recheck, including paths skipped here.
+    """
+    seen = set()
+    sizes = Counter()
+    eligible = []
+    for path in sorted(tree.stamps):
+        monitor.tick("scan", 0, path)
+        stamp = tree.stamps[path]
+        tree.inventory.files[path] = Entry(stamp.size)
+        if stamp.size < minimum:
+            continue
+        if stamp.inode:
+            if stamp.identity in seen:
+                continue
+            seen.add(stamp.identity)
+        eligible.append(path)
+        sizes[stamp.size] += 1
+    return [path for path in eligible if sizes[tree.stamps[path].size] > 1]
+
+
+def duplicate_rows(source: Inventory, monitor: Monitor):
+    by_content = defaultdict(list)
+    errors = []
+    for path, entry in source.files.items():
+        monitor.tick("finish", 0, path)
+        if entry.error:
+            errors.append(Row(path, "unverified", entry, None))
+        elif entry.digest:
+            by_content[entry.size, entry.digest].append(path)
+    # Keep one tuple per group, even when many files have identical content.
+    matches = [(size, paths) for (size, _), paths in by_content.items() if len(paths) > 1]
+    matches.sort(key=lambda item: (-item[0] * (len(item[1]) - 1), item[1][0]))
+    rows, groups = [], []
+    for number, (size, paths) in enumerate(matches, 1):
+        group = DuplicateGroup(number, size, tuple(paths))
+        groups.append(group)
+        for path in paths:
+            monitor.tick("finish", 0, path)
+            rows.append(Row(path, "duplicate", source.files[path], None, group=group))
+    rows.extend(sorted(errors, key=lambda row: row.path))
+    return rows, tuple(groups)
+
+
 def run(
     mode: Mode,
     origin: Path,
@@ -338,18 +420,22 @@ def run(
     ignore_system: bool = False,
     cancel: Event | None = None,
     notify: Callable[[Progress], None] | None = None,
+    pause: Event | None = None,
+    min_bytes: int = 1,
 ) -> Result:
     from .reports import load_manifest
 
     start = time.monotonic()
-    monitor = Monitor(cancel, notify)
+    monitor = Monitor(cancel, notify, pause)
+    if type(min_bytes) is not int or min_bytes < 1 or (mode != "duplicates" and min_bytes != 1):
+        raise CheckError("bad_minimum")
     trees = []
     if mode == "verify":
         monitor.tick("manifest", 0, "", True)
         origin = origin.expanduser().resolve()
         source = load_manifest(origin, cancel=cancel)
         ignore_system = source.ignore_system
-    elif mode in ("compare", "snapshot"):
+    elif mode in ("compare", "snapshot", "duplicates"):
         origin = folder(origin)
         source = Inventory(ignore_system=ignore_system, identity=Stamp.of(origin.stat()).identity)
         trees.append(Tree(origin, 0, source))
@@ -357,7 +443,9 @@ def run(
         raise CheckError("bad_mode")
 
     backup = None
-    if mode != "snapshot":
+    if mode in ("duplicates", "snapshot") and target is not None:
+        raise CheckError("bad_mode")
+    if mode in ("compare", "verify"):
         if not target:
             raise CheckError("folder_required")
         target = folder(target)
@@ -366,16 +454,45 @@ def run(
         backup = Inventory(ignore_system=ignore_system, identity=Stamp.of(target.stat()).identity)
         trees.append(Tree(target, 1, backup))
 
+    batches = []
     for tree in trees:
         index_tree(tree, monitor, "scan")
-        monitor.total_files += len(tree.stamps)
-        monitor.total += sum(item.size for item in tree.stamps.values())
-    for tree in trees:
+        paths = (
+            duplicate_candidates(tree, min_bytes, monitor)
+            if mode == "duplicates"
+            else tree.stamps.keys()
+        )
+        batches.append((tree, paths))
+        monitor.total_files += len(paths)
+        monitor.total += sum(tree.stamps[path].size for path in paths)
+    for tree, paths in batches:
         monitor.tick("hash", tree.side, "", True)
-        for path, stamp in tree.stamps.items():
+        for path in paths:
+            stamp = tree.stamps[path]
             monitor.tick("hash", tree.side, path)
             tree.inventory.files[path] = read_file(tree, path, stamp, monitor)
             monitor.files += 1
+    # A pause after hashing can leave the first rechecked paths stale. Repeat
+    # the final metadata pass if the user paused during it or while grouping.
+    while True:
+        paused_before = monitor.paused_seconds
+        final_check(trees, monitor)
+        monitor.tick("finish", 0, "", True)
+        if mode == "compare":
+            mark_shared_files(*trees)
+        groups = ()
+        if mode == "duplicates":
+            rows, groups = duplicate_rows(source, monitor)
+        else:
+            rows = compare(source, backup, monitor)
+        monitor.tick("finish", 0, "")
+        if paused_before == monitor.paused_seconds:
+            break
+    elapsed = time.monotonic() - start - monitor.paused_seconds
+    return Result(mode, origin, target, source, backup, rows, elapsed, groups, min_bytes)
+
+
+def final_check(trees: list[Tree], monitor: Monitor):
     for tree in trees:
         recheck(tree, monitor)
     for tree in trees:
@@ -384,9 +501,3 @@ def run(
             recheck(tree, monitor)
             for path in changed_directories(tree, monitor):
                 tree.inventory.files[path or "."] = Entry(error="unstable")
-    monitor.tick("finish", 0, "", True)
-    if mode == "compare":
-        mark_shared_files(*trees)
-    rows = compare(source, backup, monitor)
-    monitor.tick("finish", 0, "")
-    return Result(mode, origin, target, source, backup, rows, time.monotonic() - start)

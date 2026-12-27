@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -52,6 +53,24 @@ def label(text="", style="", wrap=False):
     return widget
 
 
+class ElidedHint(QLabel):
+    """Keep the status line readable as other controls change width."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("hint")
+        self.setTextFormat(Qt.PlainText)
+        self.full_text = ""
+
+    def setText(self, text):
+        self.full_text = text
+        super().setText(self.fontMetrics().elidedText(text, Qt.ElideMiddle, self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.full_text)
+
+
 def button(text="", style="", on_click=None, symbol=None):
     widget = QPushButton(text)
     widget.setObjectName(style)
@@ -70,6 +89,29 @@ def box(parent=None, *, horizontal=False, pad=0, gap=10):
     layout.setContentsMargins(pad, pad, pad, pad)
     layout.setSpacing(gap)
     return layout
+
+
+FILE_TYPES = {
+    "images": "jpg jpeg png gif bmp tiff tif webp heic heif dng raw cr2 cr3 nef arw avif svg",
+    "videos": "mov mp4 mkv avi m4v flv mpg mpeg webm mts m2ts wmv",
+    "audio": "mp3 m4a wav flac aac wma ogg aiff opus",
+    "documents": "pdf txt md rtf csv doc docx odt xls xlsx ods ppt pptx pages numbers key epub",
+    "archives": "zip gz bz2 tgz rar 7z tar xz zst dmg iso",
+}
+TYPE_BY_SUFFIX = {s: key for key, suffixes in FILE_TYPES.items() for s in suffixes.split()}
+
+
+def file_type(path):
+    name = path.rsplit("/", 1)[-1]
+    stem, _, suffix = name.rpartition(".")
+    return TYPE_BY_SUFFIX.get(suffix.casefold(), "others") if stem else "others"
+
+
+def menu_button():
+    widget = button()
+    widget.setProperty("menuButton", True)
+    widget.setMenu(QMenu(widget))
+    return widget
 
 
 def human(size):
@@ -244,7 +286,12 @@ class Picker(QPushButton):
         # The area adapts to short laptop windows while retaining a generous drop target.
         top = round((h - size * 5 / 6 - 117) / 2)
         cy = top + size * 0.45
-        tint = {"source": "#37FFCA62", "backup": "#3477BCFF", "reference": "#323CC5AD"}
+        tint = {
+            "folder": "#346EACFF",
+            "source": "#37FFCA62",
+            "backup": "#3477BCFF",
+            "reference": "#323CC5AD",
+        }
         soft_shadow(p, center, cy, size * 1.22, size * 0.69, tint[self.kind])
         p.setPen(Qt.NoPen)
         for side in (-1, 1):
@@ -362,7 +409,11 @@ def inspector(parent, row, result):
     for index, entry in enumerate((row.left, row.right)):
         if entry is None:
             continue
-        title = "backup" if index else ("reference" if result.mode == "verify" else "source")
+        title = (
+            "backup"
+            if index
+            else {"verify": "reference", "duplicates": "folder"}.get(result.mode, "source")
+        )
         frame = QFrame()
         frame.setObjectName("tile")
         content = box(frame, pad=14, gap=8)
@@ -395,6 +446,31 @@ def inspector(parent, row, result):
             content.addWidget(digest)
             lines.append(entry.digest)
         layout.addWidget(frame)
+    if row.group:
+        group = row.group
+        title = t("group_title", g=group.number, n=len(group.paths))
+        card = QFrame()
+        card.setObjectName("tile")
+        members = box(card, pad=14, gap=9)
+        actions = box(horizontal=True)
+        actions.addWidget(label(title, "path"))
+        actions.addStretch()
+        choices = QComboBox()
+        choices.setAccessibleName(title)
+        choices.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        choices.addItems(group.paths)
+        choices.setCurrentIndex(1 if group.paths[0] == row.path else 0)
+        actions.addWidget(
+            button(
+                t("locate"), "flat", lambda: locate(result.origin / choices.currentText()), "locate"
+            )
+        )
+        members.addLayout(actions)
+        members.addWidget(choices)
+        choices.currentTextChanged.connect(choices.setToolTip)
+        choices.setToolTip(choices.currentText())
+        layout.addWidget(card)
+        lines.extend([title, *group.paths])
     if row.candidate:
         candidate = QFrame()
         candidate.setObjectName("tile")
@@ -468,7 +544,7 @@ class RowDelegate(QStyledItemDelegate):
                 draw_text(p, area, row.path)
         elif index.column() == 1:
             status = row.status
-            text = t(status)
+            text = index.data() if row.group else t(status)
             x = area.x()
             font = p.font()
             font.setPixelSize(12)
@@ -495,7 +571,7 @@ class ResultsModel(QAbstractTableModel):
         self.sort_column = -1
         self.descending = False
 
-    def show_rows(self, result, status, search):
+    def show_rows(self, result, status, search, kind="file_type"):
         self.beginResetModel()
         self.mode = result.mode
         query = search.casefold().strip()
@@ -508,6 +584,7 @@ class ResultsModel(QAbstractTableModel):
                 or (status == "review" and row.status not in ("same", "recorded"))
             )
             and (not query or query in row.path.casefold())
+            and (kind == "file_type" or file_type(row.path) == kind)
         ]
         if self.sort_column >= 0:
             self.sort_rows()
@@ -518,9 +595,15 @@ class ResultsModel(QAbstractTableModel):
     def sort_rows(self):
         key = (
             lambda r: r.path.casefold(),
-            lambda r: r.status,
+            lambda r: (r.status, r.group.number if r.group else 0),
             lambda r: r.left.size if r.left and r.left.size is not None else -1,
-            lambda r: r.right.size if r.right and r.right.size is not None else -1,
+            lambda r: (
+                len(r.group.paths)
+                if r.group
+                else r.right.size
+                if r.right and r.right.size is not None
+                else -1
+            ),
         )[self.sort_column]
         self.rows.sort(key=key, reverse=self.descending)
 
@@ -540,6 +623,8 @@ class ResultsModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            if self.mode == "duplicates":
+                return t(("path", "group", "file_size", "copies")[section]) if section < 4 else ""
             original = "reference_size" if self.mode == "verify" else "original_size"
             return t(("path", "status", original, "backup_size")[section]) if section < 4 else ""
         if role == Qt.TextAlignmentRole:
@@ -554,8 +639,12 @@ class ResultsModel(QAbstractTableModel):
             if col == 0:
                 return row.path
             if col == 1:
+                if row.group:
+                    return f"{t('duplicate')}  #{row.group.number}"
                 return t(row.status) + ("  ·  " + t("moved") if row.candidate else "")
             if col in (2, 3):
+                if self.mode == "duplicates" and col == 3:
+                    return f"{len(row.group.paths):,}" if row.group else "—"
                 entry = row.left if col == 2 else row.right
                 return human(entry.size) if entry else "—"
         if role == Qt.DecorationRole:

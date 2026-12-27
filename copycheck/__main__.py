@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import __version__
 from .engine import CheckError, run
+from .html_report import save_html
 from .reports import check_destination, save_csv, save_manifest
 
 
@@ -17,10 +18,11 @@ def parser():
         ("compare", "Check a folder against its backup"),
         ("snapshot", "Save checksums for a folder"),
         ("verify", "Check a backup against a saved manifest"),
+        ("duplicates", "Find duplicate content in one folder without deleting files"),
     ):
         cmd = commands.add_parser(mode, help=help_text)
         cmd.add_argument("origin", type=Path, metavar="MANIFEST" if mode == "verify" else "SOURCE")
-        if mode != "snapshot":
+        if mode in ("compare", "verify"):
             cmd.add_argument("target", type=Path, metavar="BACKUP")
         if mode != "verify":
             cmd.add_argument(
@@ -28,13 +30,23 @@ def parser():
                 action="store_true",
                 help="Skip .DS_Store, Thumbs.db and desktop.ini",
             )
+        if mode in ("compare", "snapshot"):
             cmd.add_argument(
                 "--manifest",
                 type=Path,
                 required=mode == "snapshot",
                 help="Write a source inventory outside the scanned folders",
             )
-        cmd.add_argument("--csv", type=Path, help="Write all results to a new CSV")
+        if mode == "duplicates":
+            cmd.add_argument(
+                "--min-bytes", type=int, default=1, help="Minimum file size, in bytes (default 1)"
+            )
+        if mode in ("compare", "verify"):
+            cmd.add_argument(
+                "--review-only", action="store_true", help="Omit matches in CSV and HTML reports"
+            )
+        cmd.add_argument("--csv", type=Path, help="Write a new CSV report")
+        cmd.add_argument("--html", type=Path, help="Write a standalone HTML report")
         cmd.add_argument("--quiet", action="store_true", help="Print only the summary")
     return app
 
@@ -43,17 +55,15 @@ def main():
     args = parser().parse_args()
     manifest = getattr(args, "manifest", None)
     try:
-        if (
-            manifest
-            and args.csv
-            and manifest.expanduser().resolve() == args.csv.expanduser().resolve()
-        ):
+        outputs = [p for p in (args.csv, args.html, manifest) if p]
+        if len({p.expanduser().resolve() for p in outputs}) != len(outputs):
             raise CheckError("distinct_output_paths_required")
         result = run(
             args.mode,
             args.origin,
             getattr(args, "target", None),
             ignore_system=getattr(args, "ignore_system", False),
+            min_bytes=getattr(args, "min_bytes", 1),
         )
         if not args.quiet:
             for row in result.rows:
@@ -64,22 +74,32 @@ def main():
                     for side, entry in (("source", row.left), ("backup", row.right))
                     if entry and entry.error
                 ]
+                if row.group:
+                    extra.append(f"group={row.group.number}  bytes={row.group.size}")
                 if row.candidate:
                     extra.append(f"possible move: {row.candidate!r} ({row.candidate_count})")
                 print(f"{row.status:12} {row.path!r}", " · ".join(extra))
         counts = "  ".join(f"{key}={value}" for key, value in sorted(result.counts.items()))
         skipped = result.source.skipped + (result.backup.skipped if result.backup else 0)
-        print(f"{counts or 'no files'}  skipped={skipped}  {result.elapsed:.2f}s")
-        if not result.source.files:
+        if args.mode == "duplicates":
+            counts = (
+                f"groups={len(result.groups)}  duplicate_files={result.counts['duplicate']}  "
+                f"repeated_bytes={result.repeated_bytes}  unverified={result.counts['unverified']}"
+            )
+        elif not result.source.files:
             print("No source files to verify.", file=sys.stderr)
-        # Check both output paths before installing either file.
-        for requested in (args.csv, manifest):
-            if requested:
-                destination = check_destination(requested, result)
-                if destination.exists():
-                    raise FileExistsError(str(destination))
+        print(f"{counts or 'no files'}  skipped={skipped}  {result.elapsed:.2f}s")
+        for requested in outputs:
+            destination = check_destination(requested, result)
+            if destination.exists():
+                raise FileExistsError(str(destination))
+        rows = None
+        if getattr(args, "review_only", False):
+            rows = [row for row in result.rows if row.status != "same"]
         if args.csv:
-            save_csv(args.csv, result)
+            save_csv(args.csv, result, rows=rows)
+        if args.html:
+            save_html(args.html, result, rows=rows)
         if manifest:
             save_manifest(manifest, result)
         return result.exit_code

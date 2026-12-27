@@ -1,6 +1,7 @@
 """CopyCheck desktop application."""
 
 import sys
+from functools import partial
 from pathlib import Path
 from threading import Event
 
@@ -26,10 +27,13 @@ from PySide6.QtWidgets import (
 from . import __version__, i18n
 from .engine import Cancelled, CheckError, run
 from .example import Example
+from .html_report import save_html
 from .i18n import t
 from .reports import save_csv, save_manifest
 from .visuals import COLORS, GREEN, LOGO, STYLE, TINTS, graphic, icon
 from .widgets import (
+    FILE_TYPES,
+    ElidedHint,
     Picker,
     ResultsModel,
     RowDelegate,
@@ -39,6 +43,7 @@ from .widgets import (
     human,
     inspector,
     label,
+    menu_button,
     summary_ring,
 )
 
@@ -46,17 +51,24 @@ from .widgets import (
 class Worker(QThread):
     progress = Signal(object)
 
-    def __init__(self, mode, origin, target, ignore, parent):
+    def __init__(self, mode, origin, target, ignore, parent, min_bytes=1):
         super().__init__(parent)
         self.args = mode, origin, target
         self.ignore = ignore
+        self.pause = Event()
+        self.min_bytes = min_bytes
         self.stop = Event()
         self.result = self.error = None
 
     def run(self):
         try:
             self.result = run(
-                *self.args, ignore_system=self.ignore, notify=self.progress.emit, cancel=self.stop
+                *self.args,
+                ignore_system=self.ignore,
+                notify=self.progress.emit,
+                cancel=self.stop,
+                pause=self.pause,
+                min_bytes=self.min_bytes,
             )
         except Cancelled:
             pass
@@ -93,6 +105,8 @@ class Window(QWidget):
         self.resize(1080, 750)
         self.setMinimumSize(920, 590)
         self.mode = "compare"
+        self.kind = "file_type"
+        self.min_bytes = 1
         self.result = self.worker = self.example = None
         self.closing = False
         self.status = "all"
@@ -121,7 +135,7 @@ class Window(QWidget):
         self.read_only = label("", "hint")
         self.footer.addWidget(self.read_only)
         self.footer.addStretch()
-        self.footer_note = label("", "hint")
+        self.footer_note = ElidedHint()
         self.footer_note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.footer_note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.footer_note.setAlignment(Qt.AlignVCenter | Qt.AlignCenter)
@@ -153,13 +167,14 @@ class Window(QWidget):
         logo = label()
         logo.setPixmap(QIcon(LOGO).pixmap(QSize(37, 37)))
         bar.addWidget(logo)
-        bar.addWidget(label("CopyCheck", "brand"))
+        self.brand = label("CopyCheck", "brand")
+        bar.addWidget(self.brand)
         bar.addStretch()
         track = QFrame()
         track.setObjectName("switcher")
         modes = box(track, horizontal=True, gap=2, pad=4)
         self.tabs = {}
-        for key in ("compare", "snapshot", "verify"):
+        for key in ("compare", "snapshot", "verify", "duplicates"):
             tab = button("", "tab", lambda _, k=key: self.change_mode(k))
             tab.setCheckable(True)
             tab.setIconSize(QSize(18, 18))
@@ -197,13 +212,15 @@ class Window(QWidget):
         self.left = Picker("source")
         self.right = Picker("backup")
         self.reference = Picker("reference")
-        self.pickers = (self.left, self.reference, self.right)
+        self.folder = Picker("folder")
+        self.pickers = (self.left, self.reference, self.right, self.folder)
         for picker in self.pickers:
             picker.changed.connect(lambda p=picker: self.picked(p))
         self.swap = button("", "swap", self.swap_paths)
         self.swap.setIcon(icon("swap", 20, GREEN))
         self.swap.setIconSize(QSize(20, 20))
         self.swap.setFixedSize(42, 42)
+        self.files.addWidget(self.folder, 1)
         self.files.addWidget(self.left, 1)
         self.files.addWidget(self.reference, 1)
         self.files.addWidget(self.swap)
@@ -211,6 +228,9 @@ class Window(QWidget):
         body.addWidget(self.file_row, 1)
         self.actions = QWidget()
         self.action_row = box(self.actions, horizontal=True, gap=12)
+        self.minimum = menu_button()
+        self.minimum.menu().aboutToShow.connect(self.minimum_menu)
+        self.action_row.addWidget(self.minimum)
         self.action_row.addStretch()
         self.ignore = Toggle()
         self.ignore.setCursor(Qt.PointingHandCursor)
@@ -219,6 +239,35 @@ class Window(QWidget):
         self.start = button("", "primary", self.start_or_stop)
         self.start.setIconSize(QSize(18, 18))
         body.addWidget(self.actions)
+
+    def minimum_menu(self):
+        menu = self.minimum.menu()
+        menu.clear()
+        for size in (1, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000):
+            action = menu.addAction(t("min_all") if size == 1 else human(size))
+            action.setCheckable(True)
+            action.setChecked(size == self.min_bytes)
+            action.triggered.connect(lambda _, n=size: self.set_minimum(n))
+
+    def set_minimum(self, size):
+        if self.min_bytes != size:
+            self.min_bytes = size
+            self.invalidate()
+
+    def types_menu(self):
+        menu = self.types.menu()
+        menu.clear()
+        for kind in ("file_type", *FILE_TYPES, "others"):
+            action = menu.addAction(t(kind))
+            action.setCheckable(True)
+            action.setChecked(kind == self.kind)
+            action.triggered.connect(lambda _, k=kind: self.set_kind(k))
+
+    def set_kind(self, kind):
+        self.kind = kind
+        self.types.setText(t(kind))
+        self.apply_filter()
+        self.fit_filters()
 
     def sync_layout(self, page):
         compact = page != 0
@@ -232,13 +281,16 @@ class Window(QWidget):
         if compact:
             self.files.addWidget(self.start)
             self.footer.addWidget(self.ignore)
+            self.footer.addWidget(self.minimum)
             self.footer.addWidget(self.clear)
         else:
             self.action_row.insertWidget(0, self.ignore)
+            self.action_row.insertWidget(1, self.minimum)
             self.action_row.addWidget(self.clear)
             self.action_row.addWidget(self.start)
         self.ignore.setVisible(self.mode != "verify")
-        self.clear.setVisible(any(p.path for p in self.pickers))
+        self.minimum.setVisible(self.mode == "duplicates")
+        self.clear.setVisible(any(p.path for p in self.active_pickers))
         self.offline.setVisible(not compact or bool(self.in_demo()))
 
     def run_shortcut(self):
@@ -253,13 +305,18 @@ class Window(QWidget):
     def escape(self):
         if self.worker:
             self.stop()
-        elif self.result and (self.search.text() or self.status != "all"):
+        elif self.result and (
+            self.search.text() or self.status != "all" or self.kind != "file_type"
+        ):
             self.reset_filters()
 
     def reset_filters(self):
         self.search.clear()
         self.debounce.stop()
+        self.kind = "file_type"
+        self.types.setText(t(self.kind))
         self.set_status("all")
+        self.fit_filters()
 
     def build_running(self):
         page = QWidget()
@@ -296,6 +353,8 @@ class Window(QWidget):
         self.current.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout.addWidget(self.current)
         layout.addWidget(self.progress_bytes)
+        self.pause = button("", "", self.toggle_pause, "pause")
+        layout.addWidget(self.pause, alignment=Qt.AlignHCenter)
         layout.addStretch()
         self.pages.addWidget(page)
 
@@ -315,7 +374,10 @@ class Window(QWidget):
         summary.addWidget(self.stats)
         heading.addLayout(summary)
         heading.addStretch()
+        self.more = menu_button()
+        self.more.menu().aboutToShow.connect(self.report_menu)
         heading.addWidget(self.save)
+        heading.addWidget(self.more)
         heading.addWidget(self.csv)
         layout.addLayout(heading)
 
@@ -324,6 +386,7 @@ class Window(QWidget):
         for key in (
             "all",
             "review",
+            "duplicate",
             "missing",
             "changed",
             "extra",
@@ -343,6 +406,9 @@ class Window(QWidget):
             self.filters[key] = item
             filters.addWidget(item)
         filters.addStretch()
+        self.types = menu_button()
+        self.types.menu().aboutToShow.connect(self.types_menu)
+        filters.addWidget(self.types)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(118)
@@ -392,6 +458,7 @@ class Window(QWidget):
         self.pages.addWidget(page)
 
     def refresh(self):
+        self.brand.setVisible(self.width() >= 1000)
         self.help.setText(t("help"))
         self.language.setText("English" if i18n.chinese else "简体中文")
         for key, tab in self.tabs.items():
@@ -405,13 +472,17 @@ class Window(QWidget):
         self.swap.setAccessibleName(t("swap"))
         self.demo.setText(t("demo"))
         self.read_only.setText(t("no_writes"))
-        self.left.setVisible(self.mode != "verify")
+        self.left.setVisible(self.mode in ("snapshot", "compare"))
+        self.folder.setVisible(self.mode == "duplicates")
+        self.minimum.setVisible(self.mode == "duplicates")
         self.reference.setVisible(self.mode == "verify")
         self.swap.setVisible(self.mode == "compare")
-        self.right.setVisible(self.mode != "snapshot")
+        self.right.setVisible(self.mode in ("compare", "verify"))
         self.ignore.setVisible(self.mode != "verify")
-        for picker in (self.left, self.right, self.reference):
+        for picker in self.pickers:
             picker.refresh()
+        self.more.setText(t("more_reports"))
+        self.types.setText(t(self.kind))
         self.csv.setText(t("csv"))
         self.save.setText(t("save"))
         self.search.setPlaceholderText(t("search"))
@@ -419,23 +490,42 @@ class Window(QWidget):
         self.reset.setText(t("clear_filter"))
         self.csv.setToolTip(t("all_csv"))
         self.search.setAccessibleName(t("search_hint"))
-        self.table.setColumnWidth(1, 218 if i18n.chinese else 278)
+        self.table.setColumnWidth(
+            1, 148 if self.mode == "duplicates" else 218 if i18n.chinese else 278
+        )
         self.table.setColumnWidth(2, 124)
         self.table.setColumnWidth(3, 124)
         self.update_button()
 
+    @property
+    def source_picker(self):
+        return {"verify": self.reference, "duplicates": self.folder}.get(self.mode, self.left)
+
+    @property
+    def active_pickers(self):
+        if self.mode in ("compare", "verify"):
+            return self.source_picker, self.right
+        return (self.source_picker,)
+
     def update_button(self):
-        source = self.reference if self.mode == "verify" else self.left
-        ready = bool(source.path and (self.mode == "snapshot" or self.right.path))
+        source = self.source_picker
+        single = self.mode in ("snapshot", "duplicates")
+        ready = bool(source.path and (single or self.right.path))
         demo = bool(self.in_demo())
-        self.demo.setVisible(self.mode == "compare" and not (self.left.path or self.right.path))
+        self.demo.setVisible(
+            (self.mode == "compare" and not (self.left.path or self.right.path))
+            or (self.mode == "duplicates" and not source.path)
+        )
+        self.minimum.setText(
+            t("min_all") if self.min_bytes == 1 else t("min_size") + " ≥ " + human(self.min_bytes)
+        )
         self.offline.setText(t("demo_live" if demo else "local"))
         self.clear.setText(t("exit_demo" if demo else "clear"))
-        self.clear.setVisible(any(p.path for p in self.pickers))
+        self.clear.setVisible(any(p.path for p in self.active_pickers))
         self.swap.setEnabled(not self.worker and bool(self.left.path or self.right.path))
         if ready:
             self.empty_title.setText(t("ready_" + self.mode))
-        elif source.path or (self.mode != "snapshot" and self.right.path):
+        elif source.path or (not single and self.right.path):
             name = t("backup" if source.path else source.kind)
             self.empty_title.setText(t("next_pick", item=name.lower()))
         else:
@@ -449,7 +539,8 @@ class Window(QWidget):
             self.start.setText(t("cancel"))
             self.start.setIcon(icon("close", 17, "#AC3441"))
         else:
-            self.start.setText(t("repeat" if self.result else "start_" + self.mode))
+            again = "repeat_scan" if self.mode == "duplicates" else "repeat"
+            self.start.setText(t(again if self.result else "start_" + self.mode))
             self.start.setIcon(
                 icon("repeat" if self.result else "go", 18, "white" if ready else "#587479")
             )
@@ -480,32 +571,42 @@ class Window(QWidget):
 
     def picked(self, picker):
         # Keep temporary examples separate from a user's real comparison.
-        if self.example and picker.path and picker.path.parent != self.example.root:
+        if (
+            self.example
+            and picker.path
+            and picker.path != self.example.root
+            and picker.path.parent != self.example.root
+        ):
             root = self.example.root
             self.clear_demo()
             for other in self.pickers:
-                if other.path and other.path.parent == root:
+                if other.path and (other.path == root or other.path.parent == root):
                     other.set_path(None)
+        if self.example and not self.in_demo():
+            self.clear_demo()
         self.invalidate()
 
     def clear_all(self):
-        for picker in (self.left, self.right, self.reference):
-            picker.set_path(None)
         self.clear_demo()
+        for picker in self.active_pickers:
+            picker.set_path(None)
 
     def clear_demo(self):
         if self.example:
             self.example.cleanup()
             self.example = None
+            self.min_bytes = self.before_example
 
     def invalidate(self):
         self.result = None
         self.pages.setCurrentIndex(0)
-        self.footer_note.clear()
+        self.footer_note.setText("")
         self.footer_note.setToolTip("")
         self.debounce.stop()
         self.search.clear()
         self.status = "all"
+        self.kind = "file_type"
+        self.types.setText(t(self.kind))
         self.model.beginResetModel()
         self.model.rows = []
         self.model.endResetModel()
@@ -515,16 +616,24 @@ class Window(QWidget):
 
     def in_demo(self):
         return self.example and any(
-            picker.path and picker.path.parent == self.example.root
-            for picker in (self.left, self.right)
+            picker.path
+            and (picker.path == self.example.root or picker.path.parent == self.example.root)
+            for picker in self.pickers
         )
 
     def try_example(self):
         self.clear_all()
         try:
+            self.before_example = self.min_bytes
             self.example = Example()
         except OSError as exc:
             self.show_error("unknown", exc)
+            return
+        if self.mode == "duplicates":
+            self.min_bytes = 1
+            self.folder.set_path(self.example.root)
+            self.folder.display_path = "CopyCheck / Example"
+            self.start_or_stop()
             return
         self.left.set_path(self.example.source)
         self.right.set_path(self.example.backup)
@@ -535,9 +644,8 @@ class Window(QWidget):
     def lock_inputs(self, locked):
         for widget in (
             *self.tabs.values(),
-            self.left,
-            self.right,
-            self.reference,
+            *self.pickers,
+            self.minimum,
             self.swap,
             self.ignore,
             self.clear,
@@ -550,10 +658,15 @@ class Window(QWidget):
         if self.worker:
             self.stop()
             return
-        origin = self.reference.path if self.mode == "verify" else self.left.path
-        target = self.right.path if self.mode != "snapshot" else None
+        origin = self.source_picker.path
+        target = self.right.path if self.mode in ("compare", "verify") else None
         self.invalidate()
-        self.worker = Worker(self.mode, origin, target, self.ignore.isChecked(), self)
+        minimum = self.min_bytes if self.mode == "duplicates" else 1
+        self.worker = Worker(self.mode, origin, target, self.ignore.isChecked(), self, minimum)
+        self.pause.setText(t("pause"))
+        self.pause.setIcon(icon("pause"))
+        self.pause.setEnabled(True)
+        self.pause.show()
         self.worker.progress.connect(self.progress)
         self.worker.finished.connect(self.finish)
         self.lock_inputs(True)
@@ -579,8 +692,28 @@ class Window(QWidget):
             item.setText(f"{prefix}   {t(name)}")
             item.setStyleSheet(f"color: {GREEN}; font-weight: 600;" if i <= step else "")
 
+    def toggle_pause(self):
+        job = self.worker
+        if not isinstance(job, Worker) or job.stop.is_set():
+            return
+        if job.pause.is_set():
+            job.pause.clear()
+            self.progress_title.setText(self.previous_title)
+            self.pause.setText(t("pause"))
+            self.pause.setIcon(icon("pause"))
+        else:
+            job.pause.set()
+            self.previous_title = self.progress_title.text()
+            self.progress_title.setText(t("paused"))
+            self.pause.setText(t("resume"))
+            self.pause.setIcon(icon("play", 18, GREEN))
+
     def progress(self, info):
-        if not self.worker or self.worker.stop.is_set():
+        if (
+            not isinstance(self.worker, Worker)
+            or self.worker.stop.is_set()
+            or self.worker.pause.is_set()
+        ):
             return
         self.show_step(info.phase)
         self.progress_title.setText(t(info.phase))
@@ -596,7 +729,11 @@ class Window(QWidget):
             self.bar.setRange(0, 0)
             self.percent.clear()
             self.progress_bytes.clear()
-        current = t("backup" if info.side else "source") + "   /   " + info.path
+        current = (
+            t("backup" if info.side else "folder" if self.mode == "duplicates" else "source")
+            + "   /   "
+            + info.path
+        )
         self.current.setText(
             self.current.fontMetrics().elidedText(current, Qt.ElideMiddle, self.width() - 200)
             if info.path
@@ -608,6 +745,7 @@ class Window(QWidget):
     def stop(self):
         if self.worker:
             self.worker.stop.set()
+            self.pause.setEnabled(False)
             self.start.setEnabled(False)
             self.progress_title.setText(t("cancelling"))
 
@@ -621,7 +759,7 @@ class Window(QWidget):
         self.lock_inputs(False)
         self.pages.setCurrentIndex(0)
         if job.stop.is_set():
-            self.empty_title.setText(t("cancelled"))
+            self.empty_title.setText(t("stopped" if self.mode == "duplicates" else "cancelled"))
         elif job.error:
             self.show_error("unknown", job.error)
         elif job.result:
@@ -637,15 +775,33 @@ class Window(QWidget):
         counts = self.result.counts
         total = len(self.result.rows)
         issues = total - counts["same"] - counts["recorded"]
-        if not self.result.source.files:
+        if self.mode == "duplicates":
+            groups = len(self.result.groups)
+            if groups:
+                title = t("one_group") if groups == 1 else t("groups", n=f"{groups:,}")
+                self.verdict.setText(
+                    title + "  ·  " + t("repeated", size=human(self.result.repeated_bytes))
+                )
+            else:
+                self.verdict.setText(
+                    t("not_checked", n=counts["unverified"]) if total else t("no_duplicates")
+                )
+            self.verdict.setToolTip(t("dup_hint"))
+        elif not self.result.source.files:
             self.verdict.setText(t("empty"))
         elif issues:
             self.verdict.setText(t("one_issue") if issues == 1 else t("issues", n=f"{issues:,}"))
         else:
             self.verdict.setText(t("saved_ready" if self.mode == "snapshot" else "match"))
-        self.mark.setPixmap(summary_ring(counts))
+        if self.mode != "duplicates":
+            self.verdict.setToolTip("")
+        self.mark.setPixmap(
+            graphic("duplicates" if self.result.groups else "same", 42, GREEN)
+            if self.mode == "duplicates" and not counts["unverified"]
+            else summary_ring(counts)
+        )
         self.mark.setToolTip(" • ".join(f"{t(key)} {count:,}" for key, count in counts.items()))
-        self.save.setVisible(self.mode != "verify")
+        self.save.setVisible(self.mode in ("compare", "snapshot"))
         self.save.setEnabled(self.result.can_save)
         self.save.setToolTip("" if self.result.can_save else t("incomplete"))
         self.table.setColumnHidden(3, self.mode == "snapshot")
@@ -654,7 +810,9 @@ class Window(QWidget):
             if key == "review":
                 count = issues if issues < total else 0
             item.setToolTip(f"{t(key)}  {count:,}")
-            item.setVisible(key == "all" or count > 0)
+            item.setVisible(
+                key == "all" or (count > 0 and not (key == "duplicate" and count == total))
+            )
         self.fit_filters()
         skipped = self.result.source.skipped + (
             self.result.backup.skipped if self.result.backup else 0
@@ -663,18 +821,19 @@ class Window(QWidget):
         if self.result.source.ignore_system:
             notes.insert(0, t("skipped", n=skipped))
         self.footer_note.setText("   ·   ".join(notes))
-        self.footer_note.setToolTip(self.footer_note.text())
+        self.footer_note.setToolTip("   ·   ".join(notes))
         self.set_status(self.status)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.brand.setVisible(self.width() >= 1000)
         if self.result:
             self.fit_filters()
 
     def fit_filters(self):
         items = [item for item in self.filters.values() if not item.isHidden()]
         # Leave space for the minimum search width, gaps and outer margins.
-        available = self.width() - 240 - 6 * len(items)
+        available = self.width() - 245 - self.types.sizeHint().width() - 6 * len(items)
         width = sum(item.fontMetrics().horizontalAdvance(item.toolTip()) + 27 for item in items)
         compact = width > available
         labels_only = compact and width - len(items) * 11 > available
@@ -695,15 +854,25 @@ class Window(QWidget):
     def apply_filter(self):
         if not self.result:
             return
-        self.model.show_rows(self.result, self.status, self.search.text())
+        self.model.show_rows(self.result, self.status, self.search.text(), self.kind)
         total = len(self.result.rows)
         count = len(self.model.rows)
         paths = f"{count:,} / {total:,}" if count != total else f"{total:,}"
-        self.stats.setText(t("time", n=paths, s=f"{self.result.elapsed:.2f}"))
+        stats = t("time", n=paths, s=f"{self.result.elapsed:.2f}")
+        if self.mode == "duplicates":
+            stats = t(
+                "dup_scan",
+                n=f"{len(self.result.source.files):,}",
+                shown=f"{count:,}",
+                s=f"{self.result.elapsed:.2f}",
+            )
+        self.stats.setText(stats)
         self.table.setVisible(bool(self.model.rows))
         self.no_results.setVisible(not self.model.rows)
-        self.none.setText(t("none" if self.result.rows else "no_rows"))
-        self.no_match_hint.setVisible(bool(self.result.rows))
+        no_dupes = self.mode == "duplicates" and not self.result.rows
+        self.none.setText(t("dup_none" if no_dupes else "none" if self.result.rows else "no_rows"))
+        self.no_match_hint.setText(t("dup_limit" if no_dupes else "filter_empty"))
+        self.no_match_hint.setVisible(bool(self.result.rows) or no_dupes)
         self.reset.setVisible(bool(self.result.rows))
         self.table.scrollToTop()
 
@@ -714,12 +883,49 @@ class Window(QWidget):
         if 0 <= position < len(self.model.rows):
             inspector(self, self.model.rows[position], self.result)
 
-    def export(self, manifest):
+    def report_menu(self):
+        self.flush_search()
+        menu = self.more.menu()
+        menu.clear()
+        for key, html, filtered in (
+            ("view_csv", False, True),
+            ("view_html", True, True),
+            ("all_html", True, False),
+        ):
+            if not filtered:
+                menu.addSeparator()
+            caption = t(key) + (f"  ({len(self.model.rows):,})" if filtered else "")
+            action = menu.addAction(caption)
+            action.setEnabled(not filtered or bool(self.model.rows))
+            action.triggered.connect(
+                lambda _, h=html, f=filtered: self.export(False, html=h, filtered=f)
+            )
+
+    def flush_search(self):
+        if self.debounce.isActive():
+            self.debounce.stop()
+            self.apply_filter()
+
+    def export(self, manifest, *, html=False, filtered=False):
         if manifest:
             name, ext, writer = "copycheck-manifest", "json", save_manifest
+            title = t("save")
         else:
-            name, ext, writer = "copycheck-report", "csv", save_csv
-        title = t("save" if manifest else "csv")
+            self.flush_search()
+            if filtered and not self.model.rows:
+                return
+            name = "copycheck-duplicates" if self.mode == "duplicates" else "copycheck-report"
+            if filtered:
+                name += "-filtered"
+            rows = tuple(self.model.rows) if filtered else None
+            if html:
+                ext = "html"
+                writer = partial(save_html, rows=rows, chinese=i18n.chinese)
+                title = t("view_html" if filtered else "all_html")
+            else:
+                ext = "csv"
+                writer = partial(save_csv, rows=rows) if filtered else save_csv
+                title = t("view_csv" if filtered else "csv")
         filename, _ = QFileDialog.getSaveFileName(
             self, title, f"{name}.{ext}", f"{ext.upper()} (*.{ext})"
         )
@@ -741,6 +947,7 @@ class Window(QWidget):
         self.lock_inputs(True)
         self.pages.setCurrentIndex(1)
         self.steps.hide()
+        self.pause.hide()
         self.progress_title.setText(t("saving"))
         self.percent.clear()
         self.current.setText(
@@ -762,16 +969,11 @@ class Window(QWidget):
         if job.error:
             self.show_error("bad_save", job.error)
         elif job.saved:
-            self.footer_note.setText(
-                t("saved")
-                + "  "
-                + self.footer_note.fontMetrics().elidedText(
-                    str(job.path), Qt.ElideMiddle, max(90, self.footer_note.width() - 94)
-                )
-            )
+            self.footer_note.setText(t("saved") + "  " + str(job.path))
             self.footer_note.setToolTip(str(job.path))
         else:
             self.footer_note.setText(t("save_stopped"))
+            self.footer_note.setToolTip("")
 
     def show_error(self, title, error):
         message = str(error)
@@ -803,7 +1005,9 @@ class Window(QWidget):
         scroll.setWidgetResizable(True)
         area = QWidget()
         content = box(area, gap=11)
-        for paragraph in t("help_body").split("\n\n"):
+        sections = t("help_body").split("\n\n")
+        sections.insert(2, t("dup_help"))
+        for paragraph in sections:
             title, sep, body = paragraph.partition("\n")
             if sep:
                 content.addWidget(label(title, "path"))

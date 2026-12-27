@@ -6,11 +6,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from copycheck.engine import CHUNK, Cancelled, CheckError, run
+from copycheck.engine import CHUNK, Cancelled, CheckError, read_file, run
+from copycheck.html_report import save_html
 from copycheck.reports import checksum, save_csv, save_manifest
 
 
@@ -333,6 +335,164 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertFalse(report.exists())
         self.assertEqual(self.manifest.read_bytes(), b"already exists")
+
+    def test_duplicates_only_read_size_candidates_and_group_by_digest(self):
+        self.populate(
+            {
+                "a": b"abc",
+                "sub/b": b"abc",
+                "c": b"def",
+                "d": b"def",
+                "e": b"def",
+                "different": b"ghi",
+                "alone": b"1234",
+                "zero": b"",
+                "zero2": b"",
+            },
+            {},
+        )
+        with patch("copycheck.engine.read_file", wraps=read_file) as read:
+            result = run("duplicates", self.left)
+        self.assertEqual(
+            {call.args[1] for call in read.call_args_list},
+            {"a", "sub/b", "c", "d", "e", "different"},
+        )
+        self.assertEqual([g.paths for g in result.groups], [("c", "d", "e"), ("a", "sub/b")])
+        self.assertEqual([g.number for g in result.groups], [1, 2])
+        self.assertEqual(result.repeated_bytes, 9)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.counts, {"duplicate": 5})
+        self.assertIs(result.rows[0].group, result.rows[2].group)
+        self.assertFalse(result.can_save)
+        with self.assertRaises(CheckError):
+            save_manifest(self.manifest, result)
+        self.assertEqual(run("duplicates", self.left, min_bytes=4).exit_code, 0)
+        for value in (0, -1, 1.5, True):
+            with self.assertRaises(CheckError):
+                run("duplicates", self.left, min_bytes=value)
+
+    def test_duplicate_hard_links_and_system_files(self):
+        self.populate({"a": b"abc", ".DS_Store": b"abc"}, {})
+        os.link(self.left / "a", self.left / "alias")
+        self.assertEqual(run("duplicates", self.left, ignore_system=True).exit_code, 0)
+        result = run("duplicates", self.left)
+        self.assertEqual(result.repeated_bytes, 3)
+        self.assertEqual(result.groups[0].paths, (".DS_Store", "a"))
+
+    def test_duplicate_change_is_unverified(self):
+        self.populate({"a": b"abc", "b": b"abc"}, {})
+
+        def change(info):
+            if info.phase == "recheck" and not info.path:
+                (self.left / "b").write_bytes(b"different")
+
+        result = run("duplicates", self.left, notify=change)
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.counts, {"unverified": 1})
+        self.assertEqual(result.rows[0].path, "b")
+        self.assertFalse(result.groups)
+
+    def test_pause_during_grouping_rechecks_changes_on_resume(self):
+        self.populate({"a": b"abc", "b": b"abc"}, {})
+        paused, blocked = Event(), Event()
+
+        class PauseSignal:
+            def is_set(self):
+                if paused.is_set():
+                    blocked.set()
+                    return True
+                return False
+
+        def pause_at_end(info):
+            if info.phase == "finish" and not blocked.is_set():
+                paused.set()
+
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(
+                run, "duplicates", self.left, pause=PauseSignal(), notify=pause_at_end
+            )
+            try:
+                self.assertTrue(blocked.wait(3))
+                (self.left / "a").write_bytes(b"changed")
+                self.assertFalse(job.done())
+            finally:
+                paused.clear()
+            result = job.result(timeout=3)
+        self.assertEqual(result.counts, {"unverified": 1})
+        self.assertFalse(result.groups)
+
+    def test_cancel_while_paused(self):
+        paused, stop = Event(), Event()
+        paused.set()
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.compare, pause=paused, cancel=stop)
+            try:
+                self.assertFalse(job.done())
+                stop.set()
+                with self.assertRaises(Cancelled):
+                    job.result(timeout=3)
+            finally:
+                paused.clear()
+
+    def test_duplicate_filtered_csv_and_private_html(self):
+        self.populate({"=1&x.txt": b"abc", "other.txt": b"abc"}, {})
+        result = run("duplicates", self.left, min_bytes=3)
+        first = result.rows[:1]
+        report = self.base / "view.csv"
+        save_csv(report, result, rows=first)
+        with report.open(encoding="utf-8-sig", newline="") as f:
+            (row,) = csv.DictReader(f)
+        self.assertEqual(row["relative_path"], "'=1&x.txt")
+        self.assertEqual((row["copies"], row["group"], row["min_bytes"]), ("2", "1", "3"))
+        self.assertEqual(row["sha256"], hashlib.sha256(b"abc").hexdigest())
+        first[0].path = "<script>test</script> & 'file'"
+        html = self.base / "view.html"
+        save_html(html, result, chinese=True, rows=first)
+        text = html.read_text(encoding="utf-8")
+        self.assertIn("筛选结果", text)
+        self.assertIn("&lt;script&gt;test&lt;/script&gt; &amp;", text)
+        for hidden in (str(self.left), "<script>", "other.txt", "https://"):
+            self.assertNotIn(hidden, text)
+        with self.assertRaises(CheckError):
+            save_html(self.left / "bad.html", result)
+        stop = Event()
+        stop.set()
+        with self.assertRaises(Cancelled):
+            save_html(html, result, replace=True, cancel=stop)
+        self.assertEqual(html.read_text(encoding="utf-8"), text)
+
+    def test_cli_reports_and_duplicate_status(self):
+        self.populate({"same": b"photo", "gone": b"photo"}, {"same": b"photo"})
+
+        def cli(*args):
+            return subprocess.run(
+                [sys.executable, "-m", "copycheck", *args], check=False, capture_output=True
+            )
+
+        report = self.base / "check.html"
+        table = self.base / "check.csv"
+        status = cli(
+            "compare",
+            self.left,
+            self.right,
+            "--review-only",
+            "--html",
+            report,
+            "--csv",
+            table,
+            "--manifest",
+            self.manifest,
+        )
+        self.assertEqual(status.returncode, 1, status.stderr)
+        self.assertIn("gone", report.read_text(encoding="utf-8"))
+        self.assertNotIn(">same<", report.read_text(encoding="utf-8"))
+        self.assertNotIn("same", table.read_text(encoding="utf-8-sig"))
+        self.assertEqual(len(json.loads(self.manifest.read_bytes())["files"]), 2)
+        self.assertEqual(cli("duplicates", self.left, "--min-bytes", "6").returncode, 0)
+        found = cli("duplicates", self.left, "--min-bytes", "5")
+        self.assertEqual(found.returncode, 1)
+        self.assertIn(b"repeated_bytes=5", found.stdout)
+        self.assertEqual(cli("duplicates", self.left, "--min-bytes", "0").returncode, 2)
 
     def test_cli(self):
         self.populate({"f": b"abc"}, {})

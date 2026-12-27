@@ -13,12 +13,24 @@ def smoke_test():
     window.try_example()
 
     def check():
+        if window.worker:
+            QTimer.singleShot(25, check)
+            return
         result = window.result
-        passed = result and result.counts == {"same": 3, "missing": 2, "extra": 2, "changed": 1}
+        if (
+            result
+            and result.mode == "compare"
+            and result.counts == {"same": 3, "missing": 2, "extra": 2, "changed": 1}
+        ):
+            window.tabs["duplicates"].click()
+            window.demo.click()
+            QTimer.singleShot(25, check)
+            return
+        passed = result and result.counts == {"duplicate": 8} and len(result.groups) == 4
         window.close()
         app.exit(0 if passed else 1)
 
-    window.worker.finished.connect(check)
+    QTimer.singleShot(25, check)
     QTimer.singleShot(30000, lambda: app.exit(1))
     return app.exec()
 
