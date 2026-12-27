@@ -7,14 +7,13 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from threading import Event
 
-from .engine import Cancelled, CheckError, Entry, Inventory, Result, Stamp
+from .engine import CHUNK, Cancelled, CheckError, Entry, Inventory, Result, Stamp
 
 FORMAT = "copycheck-sha256-v1"
 
@@ -102,6 +101,8 @@ def load_manifest(path: Path, *, cancel: Event | None = None) -> Inventory:
 def check_destination(path: Path, result: Result) -> Path:
     path = path.expanduser().absolute()
     parent = path.parent.resolve(strict=True)
+    if not parent.is_dir():
+        raise NotADirectoryError(str(parent))
     dest = parent / path.name
     if dest.is_symlink() or dest.is_dir():
         raise CheckError("unsafe_output", str(dest))
@@ -142,28 +143,42 @@ def output(path: Path, result: Result, replace: bool, encoding="utf-8", cancel=N
                 raise CheckError("output_changed", str(dest))
             os.replace(temporary, dest)
         else:
-            install_new(temporary, dest)
+            install_new(temporary, dest, cancel=cancel)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
 
 
-def install_new(temporary: Path, dest: Path):
+def install_new(temporary: Path, dest: Path, *, cancel: Event | None = None):
     # Avoid clobbering a concurrent writer. FAT/exFAT do not support hard links.
     try:
         os.link(temporary, dest)
     except FileExistsError:
         raise
     except OSError:
-        with temporary.open("rb") as source, dest.open("xb") as target:
-            try:
-                shutil.copyfileobj(source, target)
+        check_cancelled(cancel)
+        created = None
+        try:
+            with temporary.open("rb") as source, dest.open("xb") as target:
+                created = os.fstat(target.fileno())
+                while block := source.read(CHUNK):
+                    check_cancelled(cancel)
+                    target.write(block)
                 target.flush()
                 os.fsync(target.fileno())
-            except BaseException:
-                target.close()
-                dest.unlink(missing_ok=True)
-                raise
+                check_cancelled(cancel)
+                if not os.path.samestat(created, dest.lstat()):
+                    raise CheckError("output_changed", str(dest))
+        except BaseException:
+            # Close the handle first on Windows. A different writer may have
+            # replaced this path while the fallback copy was in progress.
+            if created is not None:
+                try:
+                    if os.path.samestat(created, dest.lstat()):
+                        dest.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
 
 
 def save_manifest(path: Path, result: Result, replace=False, *, cancel=None):

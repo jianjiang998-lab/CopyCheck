@@ -53,6 +53,10 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    # A redirected Windows console may not represent every filename. Keep the
+    # original Unicode paths in reports even when console output needs escapes.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     manifest = getattr(args, "manifest", None)
     try:
         outputs = [p for p in (args.csv, args.html, manifest) if p]
@@ -96,12 +100,14 @@ def main():
         rows = None
         if getattr(args, "review_only", False):
             rows = [row for row in result.rows if row.status != "same"]
+        # An empty or partially readable source cannot produce a manifest.
+        # Check it before creating optional reports that would block a retry.
+        if manifest:
+            save_manifest(manifest, result)
         if args.csv:
             save_csv(args.csv, result, rows=rows)
         if args.html:
             save_html(args.html, result, rows=rows)
-        if manifest:
-            save_manifest(manifest, result)
         return result.exit_code
     except FileExistsError as error:
         print(f"Output already exists: {error}", file=sys.stderr)

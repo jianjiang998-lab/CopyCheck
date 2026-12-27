@@ -183,6 +183,45 @@ class VerificationTests(unittest.TestCase):
             save_manifest(self.manifest, result)
         self.assertEqual(run("verify", self.manifest, self.right).exit_code, 0)
 
+    def test_stop_during_fallback_copy_discards_partial_report(self):
+        self.populate({"a": b"x"}, {})
+        report = self.base / "report.csv"
+        stop = Event()
+        flushes = []
+
+        def stop_during_copy(fd):
+            flushes.append(fd)
+            if len(flushes) == 2:
+                stop.set()
+
+        with (
+            patch("copycheck.reports.os.link", side_effect=OSError("unsupported")),
+            patch("copycheck.reports.os.fsync", side_effect=stop_during_copy),
+            self.assertRaises(Cancelled),
+        ):
+            save_csv(report, self.compare(), cancel=stop)
+        self.assertFalse(report.exists())
+        self.assertFalse(list(self.base.glob(".copycheck-*")))
+
+    @unittest.skipIf(os.name == "nt", "Windows locks the open destination")
+    def test_failed_fallback_copy_preserves_replacement(self):
+        self.populate({"a": b"x"}, {})
+        report = self.base / "report.csv"
+
+        def replace_during_copy(fd):
+            if report.exists():
+                report.rename(self.base / "moved")
+                report.write_bytes(b"other writer")
+                raise OSError("flush failed")
+
+        with (
+            patch("copycheck.reports.os.link", side_effect=OSError("unsupported")),
+            patch("copycheck.reports.os.fsync", side_effect=replace_during_copy),
+            self.assertRaisesRegex(OSError, "flush failed"),
+        ):
+            save_csv(report, self.compare())
+        self.assertEqual(report.read_bytes(), b"other writer")
+
     def test_partial_export_keeps_existing_report(self):
         report = self.base / "baseline.csv"
         report.write_bytes(b"original")
@@ -233,6 +272,55 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(result.counts, {"unverified": 1, "same": 1})
         self.assertEqual(result.rows[1].path, "d/late")
         self.assertFalse(result.can_save)
+
+    def test_in_place_edit_during_backup_recheck_is_not_a_match(self):
+        files = {"photo.jpg": b"old"}
+        self.populate(files, files)
+        photo = self.left / "photo.jpg"
+
+        def edit(progress):
+            if progress.phase == "recheck" and progress.side == 1 and not progress.path:
+                photo.write_bytes(b"new")
+                os.utime(photo, (1700000000, 1700000000))
+
+        with patch("copycheck.engine.read_file", wraps=read_file) as read:
+            result = self.compare(notify=edit)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(result.counts, {"unverified": 1})
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.rows[0].left.error, "unstable")
+        self.assertFalse(result.can_save)
+
+    def test_late_edit_invalidates_duplicate_group_and_move(self):
+        self.populate({"one": b"abc", "two": b"abc", "three": b"abc"}, {"moved": b"abc"})
+        changed = self.left / "two"
+
+        def edit(progress):
+            if progress.phase == "finish" and not progress.path:
+                changed.write_bytes(b"longer")
+
+        result = run("duplicates", self.left, notify=edit)
+        self.assertEqual(result.counts, {"duplicate": 2, "unverified": 1})
+        self.assertEqual(result.groups[0].paths, ("one", "three"))
+        self.assertEqual(result.repeated_bytes, 3)
+        changed.write_bytes(b"abc")
+        result = self.compare(notify=edit)
+        moved = next(row for row in result.rows if row.path == "moved")
+        self.assertEqual(moved.candidates, ("one", "three"))
+        self.assertEqual(result.exit_code, 2)
+
+    def test_late_change_to_manifest_backup_is_unverified(self):
+        files = {"a": b"old"}
+        self.populate(files, files)
+        save_manifest(self.manifest, self.compare())
+
+        def edit(progress):
+            if progress.phase == "finish" and not progress.path:
+                (self.right / "a").write_bytes(b"changed")
+
+        result = run("verify", self.manifest, self.right, notify=edit)
+        self.assertEqual(result.counts, {"unverified": 1})
+        self.assertEqual(result.rows[0].right.error, "unstable")
 
     def test_root_swapped_before_initial_walk(self):
         self.populate({"a": b"data"}, {"a": b"data"})
@@ -460,6 +548,41 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(Cancelled):
             save_html(html, result, replace=True, cancel=stop)
         self.assertEqual(html.read_text(encoding="utf-8"), text)
+
+    def test_cli_redirected_output_preserves_unicode_in_reports(self):
+        self.populate({"照片.jpg": b"1"}, {})
+        report = self.base / "records.csv"
+        child = subprocess.run(
+            [sys.executable, "-m", "copycheck", "compare", self.left, self.right, "--csv", report],
+            env=dict(os.environ, PYTHONIOENCODING="ascii"),
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(child.returncode, 1, child.stderr)
+        self.assertIn("照片.jpg", report.read_text(encoding="utf-8-sig"))
+
+    def test_cli_invalid_snapshot_does_not_leave_reports(self):
+        report = self.base / "review.csv"
+        html = self.base / "review.html"
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "copycheck",
+                "snapshot",
+                self.left,
+                "--manifest",
+                self.manifest,
+                "--csv",
+                report,
+                "--html",
+                html,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(child.returncode, 2)
+        self.assertFalse(any(p.exists() for p in (self.manifest, report, html)))
 
     def test_cli_reports_and_duplicate_status(self):
         self.populate({"same": b"photo", "gone": b"photo"}, {"same": b"photo"})

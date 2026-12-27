@@ -101,7 +101,7 @@ class Result:
         return (
             self.mode not in ("verify", "duplicates")
             and bool(self.source.files)
-            and all(entry.digest for entry in self.source.files.values())
+            and all(entry.digest and not entry.error for entry in self.source.files.values())
         )
 
     @property
@@ -254,13 +254,17 @@ def index_tree(tree: Tree, monitor: Monitor, phase: str):
             inventory.files[parent] = Entry(error=io_error(exc))
 
 
+def unchanged_file(path: Path, stamp: Stamp) -> bool:
+    info = path.lstat()
+    return not is_link(info) and stat.S_ISREG(info.st_mode) and Stamp.of(info) == stamp
+
+
 def read_file(tree: Tree, path: str, stamp: Stamp, monitor: Monitor) -> Entry:
     full = tree.root / path
     changed = Entry(error="unstable")
     digest = hashlib.sha256()
     try:
-        current = full.lstat()
-        if is_link(current) or not stat.S_ISREG(current.st_mode) or Stamp.of(current) != stamp:
+        if not unchanged_file(full, stamp):
             return changed
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
@@ -476,15 +480,15 @@ def run(
     # the final metadata pass if the user paused during it or while grouping.
     while True:
         paused_before = monitor.paused_seconds
-        final_check(trees, monitor)
+        for tree in trees:
+            recheck(tree, monitor)
         monitor.tick("finish", 0, "", True)
         if mode == "compare":
             mark_shared_files(*trees)
-        groups = ()
-        if mode == "duplicates":
-            rows, groups = duplicate_rows(source, monitor)
-        else:
-            rows = compare(source, backup, monitor)
+        rows, groups = summarize(mode, source, backup, monitor)
+        if final_check(trees, monitor):
+            # Drop stale duplicate groups and possible moves as well as matches.
+            rows, groups = summarize(mode, source, backup, monitor)
         monitor.tick("finish", 0, "")
         if paused_before == monitor.paused_seconds:
             break
@@ -492,12 +496,35 @@ def run(
     return Result(mode, origin, target, source, backup, rows, elapsed, groups, min_bytes)
 
 
-def final_check(trees: list[Tree], monitor: Monitor):
+def summarize(mode: Mode, source: Inventory, backup: Inventory | None, monitor: Monitor):
+    if mode == "duplicates":
+        return duplicate_rows(source, monitor)
+    return compare(source, backup, monitor), ()
+
+
+def final_check(trees: list[Tree], monitor: Monitor) -> bool:
+    """Check for late edits without reading file contents a second time."""
+    changed = False
     for tree in trees:
-        recheck(tree, monitor)
+        # Writing an existing file can leave the directory timestamp unchanged.
+        # Include size-only candidates, whose edits can invalidate a duplicate scan.
+        files = tree.inventory.files
+        for path, stamp in tree.stamps.items():
+            monitor.tick("finish", tree.side, path)
+            if files[path].error:
+                continue
+            try:
+                if unchanged_file(tree.root / path, stamp):
+                    continue
+                files[path] = Entry(error="unstable")
+            except OSError as exc:
+                files[path] = Entry(error=io_error(exc))
+            changed = True
     for tree in trees:
         if next(changed_directories(tree, monitor), None) is not None:
+            changed = True
             # Retry once to identify late additions and removals. Never loop on a busy folder.
             recheck(tree, monitor)
             for path in changed_directories(tree, monitor):
                 tree.inventory.files[path or "."] = Entry(error="unstable")
+    return changed
